@@ -55,48 +55,99 @@ pub fn save(config: &Path, s: &WindowState) {
     }
 }
 
+/// What restore and capture need from a window. The size is the INNER (client) size, because
+/// that is what `set_size` sets; the position is the OUTER position, because that is what
+/// `set_position` sets. Saving the outer size grew the window by its frame (18 px wide) on
+/// every restart (found 2026-12-14).
+pub trait WindowIo {
+    fn monitors(&self) -> Vec<Area>;
+    fn inner_size(&self) -> Option<(u32, u32)>;
+    fn outer_position(&self) -> Option<(i32, i32)>;
+    fn is_maximized(&self) -> bool;
+    fn is_minimized(&self) -> bool;
+    fn set_inner_size(&self, w: u32, h: u32);
+    fn set_outer_position(&self, x: i32, y: i32);
+    fn maximize(&self);
+}
+
+macro_rules! tauri_window_io {
+    ($t:ty) => {
+        impl WindowIo for $t {
+            fn monitors(&self) -> Vec<Area> {
+                self.available_monitors()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|m| {
+                        let (p, z) = (m.position(), m.size());
+                        (p.x, p.y, z.width, z.height)
+                    })
+                    .collect()
+            }
+            fn inner_size(&self) -> Option<(u32, u32)> {
+                let z = <$t>::inner_size(self).ok()?;
+                Some((z.width, z.height))
+            }
+            fn outer_position(&self) -> Option<(i32, i32)> {
+                let p = <$t>::outer_position(self).ok()?;
+                Some((p.x, p.y))
+            }
+            fn is_maximized(&self) -> bool {
+                <$t>::is_maximized(self).unwrap_or(false)
+            }
+            fn is_minimized(&self) -> bool {
+                <$t>::is_minimized(self).unwrap_or(false)
+            }
+            fn set_inner_size(&self, w: u32, h: u32) {
+                let _ = self.set_size(tauri::PhysicalSize::new(w, h));
+            }
+            fn set_outer_position(&self, x: i32, y: i32) {
+                let _ = self.set_position(tauri::PhysicalPosition::new(x, y));
+            }
+            fn maximize(&self) {
+                let _ = <$t>::maximize(self);
+            }
+        }
+    };
+}
+tauri_window_io!(tauri::WebviewWindow);
+tauri_window_io!(tauri::Window);
+
 /// Restores the saved state onto the (still hidden) main window.
-pub fn restore(window: &tauri::WebviewWindow, config: &Path) {
+pub fn restore(window: &impl WindowIo, config: &Path) {
     let Some(saved) = load(config) else { return };
-    let monitors: Vec<Area> = window
-        .available_monitors()
-        .unwrap_or_default()
-        .iter()
-        .map(|m| {
-            let (p, z) = (m.position(), m.size());
-            (p.x, p.y, z.width, z.height)
-        })
-        .collect();
-    let Some(s) = usable(saved, &monitors) else {
+    apply(window, saved);
+}
+
+fn apply(window: &impl WindowIo, saved: WindowState) {
+    let Some(s) = usable(saved, &window.monitors()) else {
         tracing::info!("saved window position is off-screen: using the default");
         return;
     };
-    let _ = window.set_size(tauri::PhysicalSize::new(s.w, s.h));
-    let _ = window.set_position(tauri::PhysicalPosition::new(s.x, s.y));
+    window.set_inner_size(s.w, s.h);
+    window.set_outer_position(s.x, s.y);
     if s.maximized {
-        let _ = window.maximize();
+        window.maximize();
     }
 }
 
 /// Reads the current state (the restored size when maximized is kept from before).
-pub fn capture(window: &tauri::Window, previous: Option<WindowState>) -> Option<WindowState> {
-    let maximized = window.is_maximized().unwrap_or(false);
-    if window.is_minimized().unwrap_or(false) {
+pub fn capture(window: &impl WindowIo, previous: Option<WindowState>) -> Option<WindowState> {
+    if window.is_minimized() {
         return previous;
     }
-    if maximized {
+    if window.is_maximized() {
         return previous.map(|p| WindowState {
             maximized: true,
             ..p
         });
     }
-    let p = window.outer_position().ok()?;
-    let z = window.outer_size().ok()?;
+    let (x, y) = window.outer_position()?;
+    let (w, h) = window.inner_size()?;
     Some(WindowState {
-        x: p.x,
-        y: p.y,
-        w: z.width,
-        h: z.height,
+        x,
+        y,
+        w,
+        h,
         maximized: false,
     })
 }
@@ -138,6 +189,72 @@ mod tests {
         // A title bar above the screen top is moved down onto it.
         let y = usable(st(100, -10, 1440, 860), &[MAIN]).map(|s| s.y);
         assert!(y.is_none() || y == Some(0));
+    }
+
+    /// A window with a frame, as Windows draws it: the outer size is the inner size plus the
+    /// borders and title bar.
+    struct FakeWindow {
+        frame: (u32, u32),
+        inner: std::cell::Cell<(u32, u32)>,
+        pos: std::cell::Cell<(i32, i32)>,
+    }
+
+    impl WindowIo for FakeWindow {
+        fn monitors(&self) -> Vec<Area> {
+            vec![(0, 0, 2560, 1400)]
+        }
+        fn inner_size(&self) -> Option<(u32, u32)> {
+            Some(self.inner.get())
+        }
+        fn outer_position(&self) -> Option<(i32, i32)> {
+            Some(self.pos.get())
+        }
+        fn is_maximized(&self) -> bool {
+            false
+        }
+        fn is_minimized(&self) -> bool {
+            false
+        }
+        fn set_inner_size(&self, w: u32, h: u32) {
+            self.inner.set((w, h));
+        }
+        fn set_outer_position(&self, x: i32, y: i32) {
+            self.pos.set((x, y));
+        }
+        fn maximize(&self) {}
+    }
+
+    impl FakeWindow {
+        fn new() -> Self {
+            Self {
+                frame: (18, 47),
+                inner: std::cell::Cell::new((1280, 800)),
+                pos: std::cell::Cell::new((0, 0)),
+            }
+        }
+        /// What the old code saved: the outer size.
+        fn outer_size(&self) -> (u32, u32) {
+            let (w, h) = self.inner.get();
+            (w + self.frame.0, h + self.frame.1)
+        }
+    }
+
+    /// Regression (2026-12-14): the window grew by its frame (18 px wide) on every restart. Ten
+    /// save/restore cycles through the real capture and apply code keep the same size and place.
+    #[test]
+    fn saved_size_round_trips_across_restarts() {
+        let start = st(120, 80, 1500, 900);
+        let mut saved = start;
+        for _ in 0..10 {
+            let w = FakeWindow::new();
+            apply(&w, saved);
+            saved = capture(&w, Some(saved)).unwrap();
+            assert_eq!(saved, start);
+        }
+        // The old capture (outer size) is what made it grow.
+        let w = FakeWindow::new();
+        apply(&w, start);
+        assert_eq!(w.outer_size(), (1518, 947));
     }
 
     #[test]
