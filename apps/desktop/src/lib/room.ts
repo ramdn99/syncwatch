@@ -107,6 +107,7 @@ export type EndReason =
   | { kind: 'connectFailed'; reason: string }
   | { kind: 'waitingForNewHost'; host: string; seatKeepSecs: number }
   | { kind: 'roomMoved'; host: string }
+  | { kind: 'lostAllMembers' }
   | { kind: 'error'; message: string };
 
 /** Host, manual invites (ADR 0014): one invite as the Invites list shows it. */
@@ -592,6 +593,8 @@ export function endText(r: EndReason | null): string | null {
       return ROOM_TEXT.waitingForNewHost(r.host, Math.max(1, Math.round(r.seatKeepSecs / 60)));
     case 'roomMoved':
       return ROOM_TEXT.roomMoved(r.host);
+    case 'lostAllMembers':
+      return ROOM_TEXT.lostAllMembers;
     case 'error':
       return r.message;
   }

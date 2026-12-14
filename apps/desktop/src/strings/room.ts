@@ -27,6 +27,7 @@ export const ROOM_TEXT = {
     `The host left and ${host} is the host now, but your connection to ${host} could not be made in time. Waiting for the new host to invite you: paste their invite in Join a room. Your seat is kept for ${mins} ${mins === 1 ? 'minute' : 'minutes'}.`,
   roomMoved: (host: string) =>
     `The room moved to ${host}. You were away (connection lost) and ${host} became the host. To watch again, ask ${host} for an invite: you join as a member.`,
+  lostAllMembers: 'You lost all members. Someone else has probably taken over: ask them for a new invite.',
   reinviteTitle: 'Waiting for their invite',
   reinviteHelp: 'These members dropped out (their seat is kept). Re-invite makes an invite only that member can use.',
   reinvite: 'Re-invite',

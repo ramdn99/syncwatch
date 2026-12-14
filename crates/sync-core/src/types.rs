@@ -340,6 +340,10 @@ pub enum Effect {
     /// Host: close this member's transport AFTER flushing messages already queued for it
     /// (so a Kicked/Reject notice still arrives).
     Disconnect(MemberId),
+    /// Host: every member dropped (not left) for longer than the grace and one was a standby
+    /// successor: they have probably taken over without us. The session ends this host's part
+    /// in the room (ADR 0017, `HostConfig::lost_all_grace_us`).
+    LostAllMembers,
     StartTorrent {
         infohash: Infohash,
         file_index: u32,

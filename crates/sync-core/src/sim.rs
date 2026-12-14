@@ -629,6 +629,8 @@ impl World {
                     self.auto_respond(idx, &u);
                     self.nodes[idx].ui.push((self.now, u));
                 }
+                // The session ends the room; the sim keeps the node (tests read its effects).
+                Effect::LostAllMembers => {}
                 Effect::Disconnect(m) => {
                     // Flush first: close once everything already queued for it is delivered.
                     if let Some(t) = self.idx_of(m) {

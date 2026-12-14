@@ -773,11 +773,13 @@ impl RoomSession {
         };
         let gate = self.cfg.gate_timeout_us;
         let max_cohosts = self.cfg.max_cohosts;
+        let grace = self.cfg.succession_grace_us;
         if let Peer::Host(h) = &mut self.peer {
             h.configure(|c| {
                 c.max_cohosts = max_cohosts;
                 if let Some(s) = seat_keep_us {
                     c.seat_keep_us = s;
+                    c.lost_all_grace_us = Some(grace);
                 }
                 if let Some(g) = gate {
                     c.gate_timeout_us = g;

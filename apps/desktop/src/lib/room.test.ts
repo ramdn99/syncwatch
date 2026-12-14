@@ -20,6 +20,9 @@ describe('room helpers', () => {
     // Succession (ADR 0017).
     expect(endText({ kind: 'waitingForNewHost', host: 'Ana', seatKeepSecs: 300 })).toMatch(/Waiting for the new host to invite you.*5 minutes/);
     expect(endText({ kind: 'roomMoved', host: 'Ana' })).toMatch(/^The room moved to Ana\./);
+    expect(endText({ kind: 'lostAllMembers' })).toBe(
+      'You lost all members. Someone else has probably taken over: ask them for a new invite.',
+    );
     expect(endText({ kind: 'hostNotVerified' })).toMatch(/could not be verified/);
     expect(endText({ kind: 'noSuchRoom' })).toMatch(/no room/);
     expect(endText({ kind: 'error', message: 'x' })).toBe('x');

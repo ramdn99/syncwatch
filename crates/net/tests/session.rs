@@ -569,6 +569,25 @@ impl World {
         }
     }
 
+    /// A long cut of node i: ICE gives up on every link of node i (about 30 s into a real cut),
+    /// so both ends see the transport close. Nothing is said: no Bye.
+    fn ice_failed(&mut self, i: usize) {
+        for ((n, p), (j, q)) in self.pairs_of(i) {
+            self.links.remove(&(n, p));
+            self.links.remove(&(j, q));
+            for (k, peer) in [(n, p), (j, q)] {
+                self.queue.push_back(Ev::Tr(
+                    k,
+                    TransportEvent::Closed {
+                        peer,
+                        reason: "ice failed".into(),
+                    },
+                ));
+            }
+        }
+        self.settle();
+    }
+
     /// Node i's network comes back: links still alive recover.
     fn heal(&mut self, i: usize) {
         self.cut.remove(&i);
@@ -1821,11 +1840,23 @@ fn a_connection_that_does_not_match_the_reply_is_closed() {
 fn a_dropped_member_rejoins_its_kept_seat_with_a_re_invite() {
     let mut w = World::new();
     let h = w.host_manual("Hana", 1, None);
+    // Lia stays connected: a host that lost EVERY member gives up the room instead (2026-12-14,
+    // tested below), so the kept seat and the re-invite matter while someone is still there.
+    let (lid, ltext) = w.make_invite(h, None);
+    let (lia, lreply) = w.answer("Lia", 4, &ltext, None);
+    w.admit_by_reply(h, &lid, &lreply);
+    assert!(w.in_room(lia));
     let (id, text) = w.make_invite(h, None);
     let (m, reply) = w.answer("Mo", 2, &text, None);
     w.admit_by_reply(h, &id, &reply);
     assert!(w.in_room(m));
-    let seat = w.members(h).iter().find(|i| !i.is_host).unwrap().id;
+    w.run_for(2_000_000);
+    let seat = w
+        .members(h)
+        .iter()
+        .find(|i| !i.is_host && i.display_name == "Mo")
+        .unwrap()
+        .id;
     // The connection is really gone (no signaling: no automatic reconnect).
     let link = w.host_link_of(m);
     w.close_sim(m, link);
@@ -1837,10 +1868,8 @@ fn a_dropped_member_rejoins_its_kept_seat_with_a_re_invite() {
         }),
     );
     w.settle();
-    // Alone with the host, the member cannot tell a lost host from its own lost link: it keeps
-    // a room of one after the grace period (2026-12-14 rule, ADR 0017), then leaves it.
+    // Mo gives up on its side (its Bye cannot reach the host: the link is gone).
     w.run_for(9_000_000);
-    assert!(w.nodes[m].s.is_host() && w.nodes[m].ended.is_none());
     w.act(m, Action::Leave);
     w.run_for(51 * 1_000_000);
     // The seat is still kept after a minute (5 minutes with invites).
@@ -1858,6 +1887,7 @@ fn a_dropped_member_rejoins_its_kept_seat_with_a_re_invite() {
     w.admit_by_reply(h, &rid, &rreply);
     assert!(w.in_room(m2));
     assert!(w.members(h).iter().any(|i| i.id == seat && i.connected));
+    assert!(w.nodes[h].ended.is_none() && w.nodes[lia].ended.is_none());
 }
 
 #[test]
@@ -2957,4 +2987,57 @@ fn two_people_an_old_host_back_after_a_cut_steps_down() {
         Some(EndReason::RoomMoved { host: "Ana".into() })
     );
     assert!(w.nodes[a].s.is_host() && w.nodes[a].ended.is_none());
+}
+
+/// The old host after a LONG cut (2026-12-14): its links failed, every member dropped and they
+/// took over without it. After the grace it gives up the host role with its own reason (no empty
+/// "host" room), and stays out when its network comes back; the room goes on with the new host.
+#[test]
+fn an_old_host_cut_for_long_gives_up_the_room() {
+    let (mut w, h, ms) = invite_room(&["Ana", "Ben"]);
+    let (a, b) = (ms[0], ms[1]);
+    w.cut(h);
+    until(&mut w, 15_000_000, |w| w.nodes[a].s.is_host()).expect("Ana took over");
+    let _ = b;
+    until(&mut w, 5_000_000, |w| match w.nodes[a].s.peer() {
+        syncwatch_sync_core::Peer::Host(hm) => hm.connected_members().len() == 1,
+        syncwatch_sync_core::Peer::Member(_) => false,
+    })
+    .expect("Ben followed Ana");
+    w.ice_failed(h);
+    w.run_for(7_000_000);
+    assert!(w.nodes[h].ended.is_none(), "not before the grace");
+    until(&mut w, 3_000_000, |w| w.nodes[h].ended.is_some()).expect("the old host gave up");
+    assert_eq!(w.nodes[h].ended, Some(EndReason::LostAllMembers));
+    assert!(w.nodes[h].s.is_ended(), "no empty host room");
+    w.heal(h);
+    w.run_for(20_000_000);
+    assert_eq!(w.nodes[h].ended, Some(EndReason::LostAllMembers));
+    assert!(w.nodes[a].s.is_host() && w.nodes[a].ended.is_none());
+    assert!(w.nodes[b].ended.is_none());
+}
+
+/// Two people, long cut: the member took over a room of one; the old host gives up.
+#[test]
+fn two_people_an_old_host_cut_for_long_gives_up_the_room() {
+    let (mut w, h, ms) = invite_room(&["Ana"]);
+    let a = ms[0];
+    w.cut(h);
+    until(&mut w, 15_000_000, |w| w.nodes[a].s.is_host()).expect("Ana took over");
+    w.ice_failed(h);
+    until(&mut w, 10_000_000, |w| w.nodes[h].ended.is_some()).expect("the old host gave up");
+    assert_eq!(w.nodes[h].ended, Some(EndReason::LostAllMembers));
+    assert!(w.nodes[a].s.is_host() && w.nodes[a].ended.is_none());
+}
+
+/// Members who left (Leave: a Bye) never make the host give up its room.
+#[test]
+fn a_host_whose_members_left_keeps_its_room() {
+    let (mut w, h, ms) = invite_room(&["Ana", "Ben"]);
+    for m in ms {
+        w.act(m, Action::Leave);
+    }
+    w.run_for(60_000_000);
+    assert!(w.nodes[h].ended.is_none());
+    assert!(w.nodes[h].s.is_host());
 }

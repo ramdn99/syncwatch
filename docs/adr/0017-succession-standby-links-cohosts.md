@@ -138,13 +138,46 @@ so a member alone with the host never took over. The maintainer removed that rul
   (`TakeoverState.alone`), even though no member accepted its takeover.
 - **Three or more people:** a successor still needs one working standby link. With nobody
   reachable, its own network is the likely problem, and the members would refuse it anyway.
-- **Cost:** a member whose own link dropped cannot tell that from a lost host. It then keeps a
-  copy of the room while the old host's room goes on without it. Nothing merges; it leaves and
-  asks for a re-invite.
+- **Cost:** a member whose own link dropped cannot tell that from a lost host, so it takes
+  over a copy of the room. Since the rule below, the host, which then has no member left, gives
+  up its side after the same grace: in a two-person room the room effectively moves to the
+  member.
 
 Tests: `a_member_alone_with_a_crashed_host_keeps_the_room` (sync-core),
 `two_people_the_member_takes_over_when_the_host_is_killed` and
 `two_people_an_old_host_back_after_a_cut_steps_down` (session).
+
+### An old host that lost every member gives up the room (2026-12-14)
+
+Fencing needs a link that survives the cut. The real-window checks showed that after a long cut
+(ICE gives up after about 30 s; a frozen bridge closes its links at once) the old host's links
+are closed before any `Fenced` reaches it. With manual invites nothing else can tell it, so it
+stayed the "host" of an empty room, with every member shown as "Disconnected, seat kept".
+
+- **Rule** (`HostConfig::lost_all_grace_us`, `Effect::LostAllMembers`): in an invite room,
+  once every member has DROPPED (transport closed, no `Bye`), at least one of them was a standby
+  successor when it dropped, and the last drop is older than the succession grace (the same
+  setting, 8 s by default), the host ends its part with `EndReason::LostAllMembers`: "You lost
+  all members. Someone else has probably taken over: ask them for a new invite." The successors
+  wait the same grace from the last frame they got, so by then they have taken over.
+- **Members who left** with Leave (a `Bye`) never count: their seats are removed at once. A host
+  whose members all left keeps its room. A dropped member that comes back (re-invite) within
+  the grace cancels it.
+- **Off in signaling rooms** (dev and tests only since ADR 0014): members come back through the
+  server there.
+- **Cost:** a host cannot tell a cut of its own network from every member's PC failing at once
+  (or the only member's). In that rare case it also gives up the room, and the members create a
+  new one. Keeping an empty room nobody can rejoin was worse: with manual invites, a dropped
+  member needs the host to re-invite it, and a host that is itself cut off cannot.
+
+Tests: `a_host_that_lost_every_member_gives_up_the_room`,
+`two_people_the_host_gives_up_after_the_member_dropped`,
+`members_who_left_do_not_make_the_host_give_up`,
+`one_left_and_the_successor_dropped_counts_as_lost`,
+`a_member_back_within_the_grace_keeps_the_host` and `lost_all_is_off_by_default` (sync-core);
+`an_old_host_cut_for_long_gives_up_the_room`,
+`two_people_an_old_host_cut_for_long_gives_up_the_room` and
+`a_host_whose_members_left_keeps_its_room` (session).
 
 ### Simulator, 16 peers (`syncwatch-sim`)
 

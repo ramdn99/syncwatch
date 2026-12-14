@@ -188,6 +188,10 @@ pub enum EndReason {
     RoomMoved {
         host: String,
     },
+    /// This host lost every member (all dropped, none left) for longer than the grace: they
+    /// have probably taken over without it. It stops being a host (no empty host room) and
+    /// needs a fresh invite from whoever hosts now (ADR 0017).
+    LostAllMembers,
     /// Manual invites: the host did not admit this member before the invite expired.
     NotAdmitted,
     /// Manual invites: the host admitted us and tried to connect, but no connection could be
@@ -582,6 +586,7 @@ impl RoomSession {
         }
         if let HandshakeMode::ManualInvite { seat_keep_us, .. } = cfg.handshake {
             hc.seat_keep_us = seat_keep_us;
+            hc.lost_all_grace_us = Some(cfg.succession_grace_us);
         }
         hc.max_cohosts = cfg.max_cohosts;
         hc.max_external_sub = None;
@@ -1001,6 +1006,12 @@ impl RoomSession {
                     for l in self.links.values_mut().filter(|l| l.member == Some(m)) {
                         l.close_at.get_or_insert(now + FLUSH_US);
                     }
+                }
+                Effect::LostAllMembers => {
+                    tracing::warn!(
+                        "lost every member for longer than the grace: leaving the host role"
+                    );
+                    self.end_now(EndReason::LostAllMembers, out);
                 }
                 Effect::Player(c) => out.push(Output::Player(c)),
                 Effect::ProtocolViolation { from, what } => {

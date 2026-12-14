@@ -269,8 +269,13 @@ long. Playback keeps going on everyone's computer in the meantime.
   the same wait. You keep the room, its settings and the chat, and you are the main host of a
   room of one: invite people again from there. If the old host comes back, they see "The room
   moved to <your name>" and need an invite from you. If it was really your own connection
-  that dropped, the old host's room goes on without you, and you are host of your own copy.
-  Leave it and ask the host for a re-invite.
+  that dropped, the host's side of the room ends after the same wait (see below), so the room
+  simply goes on with you as its host.
+- **If you are the host and lose every member** (most often because your own internet dropped
+  for a while), SyncWatch stops being the host after the same wait and shows "You lost all
+  members. Someone else has probably taken over: ask them for a new invite." Ask whoever hosts
+  now for an invite: you join as a member. Members who left the room on purpose never cause
+  this: a host whose members all left keeps an empty room.
 
 ## Watching a torrent together
 

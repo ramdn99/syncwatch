@@ -29,6 +29,11 @@ pub struct HostConfig {
     pub seat_keep_us: i64,
     /// Most co-hosts at once; `None` = no limit beyond the member limit.
     pub max_cohosts: Option<u8>,
+    /// Invite rooms: once every member has DROPPED (transport gone, no Bye) for this long and
+    /// one of them was a standby successor, they have probably taken over without us; the host
+    /// then gives up the room ([`Effect::LostAllMembers`], ADR 0017). `None` = off (signaling
+    /// rooms, where members come back through the server).
+    pub lost_all_grace_us: Option<i64>,
 }
 
 /// A co-host's external file on its way to the main host (the extra hop, ADR 0017).
@@ -64,6 +69,7 @@ impl HostConfig {
             max_external_audio: Some(DEFAULT_MAX_EXTERNAL_AUDIO),
             seat_keep_us: SEAT_RETENTION_US,
             max_cohosts: None,
+            lost_all_grace_us: None,
         }
     }
 }
@@ -77,6 +83,8 @@ struct MemberEntry {
     connected: bool,
     /// When the transport dropped; the seat is kept for [`SEAT_RETENTION_US`].
     left_at: Option<i64>,
+    /// It was a standby successor when it dropped (so it may have taken over without us).
+    dropped_as_successor: bool,
 }
 
 #[derive(Debug)]
@@ -105,6 +113,8 @@ pub struct HostMachine {
     line_sent: Option<Vec<LineEntry>>,
     line_to: BTreeSet<MemberId>,
     closed: bool,
+    /// [`Effect::LostAllMembers`] was emitted (once).
+    lost_all: bool,
     /// The Host-controls settings last shown to the UI (sent again only when they change).
     settings_shown: Option<HostSettings>,
     /// Members including the host this room admits (a `MEMBER_LIMITS` choice).
@@ -155,6 +165,7 @@ impl HostMachine {
             line_sent: None,
             line_to: BTreeSet::new(),
             closed: false,
+            lost_all: false,
             settings_shown: None,
             cohosts: Vec::new(),
             stages: BTreeMap::new(),
@@ -192,6 +203,7 @@ impl HostMachine {
                     // are kept for the usual retention time.
                     connected: m.connected,
                     left_at: (!m.connected).then_some(now),
+                    dropped_as_successor: false,
                 },
             );
         }
@@ -228,6 +240,7 @@ impl HostMachine {
             line_sent: None,
             line_to: BTreeSet::new(),
             closed: false,
+            lost_all: false,
             settings_shown: None,
             cohosts: Vec::new(),
             stages: BTreeMap::new(),
@@ -395,9 +408,14 @@ impl HostMachine {
                 display_name,
             } => self.on_join(member, identity, &display_name, now, &mut out),
             Event::PeerLeft { member } => {
+                let successor = self
+                    .line_sent
+                    .as_ref()
+                    .is_some_and(|l| l.iter().any(|e| e.id == member));
                 if let Some(e) = self.members.get_mut(&member) {
                     e.connected = false;
                     e.left_at = Some(now);
+                    e.dropped_as_successor |= successor;
                 }
                 self.stages.remove(&member);
                 self.meta_stages.remove(&member);
@@ -840,6 +858,36 @@ impl HostMachine {
         }
     }
 
+    /// The old host after a long cut (ADR 0017): every member DROPPED (a Bye removes the seat at
+    /// once, so members who left never count), one of them was a standby successor, and the last
+    /// drop is older than the grace. The successors have taken over by now (they wait the same
+    /// grace), so this side stops being a host instead of keeping an empty room.
+    fn check_lost_all(&mut self, now: i64, out: &mut Out) {
+        let Some(grace) = self.cfg.lost_all_grace_us else {
+            return;
+        };
+        if self.lost_all || self.closed {
+            return;
+        }
+        let others = || self.members.iter().filter(|(id, _)| **id != self.me);
+        let Some(last_drop) = others()
+            .map(|(_, e)| e.left_at)
+            .try_fold(i64::MIN, |acc, t| {
+                // Any connected member: not lost.
+                t.map(|t| acc.max(t))
+            })
+        else {
+            return;
+        };
+        if last_drop == i64::MIN || !others().any(|(_, e)| e.dropped_as_successor) {
+            return;
+        }
+        if now - last_drop >= grace {
+            self.lost_all = true;
+            out.push(Effect::LostAllMembers);
+        }
+    }
+
     // ------------------------------------------------------------------ tick --------------
 
     fn on_tick(&mut self, now: i64, out: &mut Out) {
@@ -847,6 +895,7 @@ impl HostMachine {
         let keep = self.cfg.seat_keep_us;
         self.members
             .retain(|_, e| e.connected || e.left_at.is_none_or(|t| now - t < keep));
+        self.check_lost_all(now, out);
         self.local.tick(Some(now), now, out);
         if self.gate.pending.is_some() {
             self.try_resume(now, out);
@@ -905,6 +954,7 @@ impl HostMachine {
                 if let Some(e) = self.members.get_mut(&id) {
                     e.connected = true;
                     e.left_at = None;
+                    e.dropped_as_successor = false;
                     e.status = None;
                 }
                 id
@@ -927,6 +977,7 @@ impl HostMachine {
                         status: None,
                         connected: true,
                         left_at: None,
+                        dropped_as_successor: false,
                     },
                 );
                 member
