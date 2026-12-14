@@ -954,11 +954,18 @@ impl HostMachine {
 
     fn on_net(&mut self, clock: Clock, from: Sender, msg: Message, out: &mut Out) {
         let now = clock.mono_us;
-        let known = self
+        let seat = self
             .members
             .get(&from.member)
-            .is_some_and(|e| e.connected && e.identity == from.identity);
-        if !known {
+            .filter(|e| e.identity == from.identity);
+        // A member that just left or dropped (for example the old host right after a
+        // hand-over) may still have frames in flight: drop them quietly.
+        // The same for the old host that handed over and left: its link has no seat here and
+        // still speaks as the host id (no seat ever has that id).
+        if seat.is_some_and(|e| !e.connected) || (seat.is_none() && from.member == MemberId::HOST) {
+            return;
+        }
+        if seat.is_none() {
             out.push(Effect::ProtocolViolation {
                 from: from.member,
                 what: "message from unknown or disconnected member",

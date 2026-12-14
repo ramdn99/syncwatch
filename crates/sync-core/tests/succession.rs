@@ -4,6 +4,7 @@
 
 mod common;
 use common::*;
+use syncwatch_protocol::*;
 use syncwatch_sync_core::*;
 
 /// Two people: the member alone with a crashed host takes over a room of one and keeps the
@@ -39,4 +40,56 @@ fn a_member_alone_with_a_crashed_host_keeps_the_room() {
     assert!(h.connected_members().is_empty(), "a room of one");
     assert!(w.nodes[m].player.loaded && !w.nodes[m].player.paused);
     assert!(w.nodes[m].violations.is_empty());
+}
+
+/// Regression (real windows, 2026-12-14): right after a hand-over, the old host's last frames
+/// (still sent as the host id) and frames from a member whose seat just dropped reach the new
+/// host. They are dropped quietly; a stranger is still a protocol violation.
+#[test]
+fn late_frames_from_a_departed_host_or_dropped_seat_are_not_violations() {
+    let mut h = HostMachine::new(HostConfig::new(Identity([1; 32]), "New host"), 0);
+    let _ = h.handle(
+        clock(1),
+        Event::PeerJoined {
+            member: MemberId(2),
+            identity: Identity([2; 32]),
+            display_name: "B".into(),
+        },
+    );
+    let _ = h.handle(
+        clock(2),
+        Event::PeerLeft {
+            member: MemberId(2),
+        },
+    );
+    let ping = || Message::TimePing { id: 1, t0_us: 3 };
+    let violations = |fx: Vec<Effect>| {
+        fx.iter()
+            .filter(|e| matches!(e, Effect::ProtocolViolation { .. }))
+            .count()
+    };
+    let old_host = Sender {
+        member: MemberId::HOST,
+        identity: Identity([7; 32]),
+    };
+    let dropped = Sender {
+        member: MemberId(2),
+        identity: Identity([2; 32]),
+    };
+    let stranger = Sender {
+        member: MemberId(9),
+        identity: Identity([9; 32]),
+    };
+    for from in [old_host, dropped] {
+        let fx = h.handle(clock(3), Event::Net { from, msg: ping() });
+        assert_eq!(violations(fx), 0, "{from:?}");
+    }
+    let fx = h.handle(
+        clock(4),
+        Event::Net {
+            from: stranger,
+            msg: ping(),
+        },
+    );
+    assert_eq!(violations(fx), 1);
 }

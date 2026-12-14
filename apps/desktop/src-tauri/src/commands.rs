@@ -389,6 +389,14 @@ pub fn run(paths: AppPaths, libs: NativeLibs) {
                 } else {
                     crate::room::quit_after(w.app_handle().clone(), true);
                 }
+            } else if let W::CloseRequested { api, .. } = ev
+                && !crate::room::quitting()
+            {
+                // Everyone else (a member, or a host alone): leave the room cleanly and quit.
+                // Closing only the main window would leave the hidden bridge window running,
+                // so the app would stay in the room with no window.
+                api.prevent_close();
+                crate::room::quit_after(w.app_handle().clone(), false);
             }
             if let Ok(mut g) = win_last.lock() {
                 // While dragging: at most every 0.5 s; always when closing.
