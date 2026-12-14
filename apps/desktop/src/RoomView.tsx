@@ -8,6 +8,7 @@ import { ChatPanel } from './components/ChatPanel';
 import { ShortcutsHelp } from './components/ShortcutsHelp';
 import { HostControls } from './components/HostControls';
 import { MembersPanel } from './components/MembersPanel';
+import { ROOM_TEXT } from './strings/room';
 import { VideoArea } from './components/VideoArea';
 import { GATE_BANNER_DELAY_MS, useDelayedTrue } from './lib/delayed';
 import { computeColumns, dragWidth, loadPrefs, savePrefs, toPhysical, type LayoutPrefs } from './lib/layout';
@@ -652,7 +653,7 @@ export function RoomView({ onLeave, onOpenSettings }: { onLeave: () => void; onO
           <>
             <div className="w-1 shrink-0 cursor-col-resize bg-border hover:bg-accent" role="separator" aria-orientation="vertical" aria-label="Resize members" onPointerDown={startDrag('right')} data-testid="resizer-right" />
             <div ref={rightRef} style={{ width: cols.right }} className="flex h-full shrink-0 flex-col overflow-y-auto bg-surface" data-testid="col-right">
-              <Section title="Members" count={rs.members.length} collapsed={prefs.membersCollapsed} onToggle={() => setPrefs((p) => ({ ...p, membersCollapsed: !p.membersCollapsed }))} onCollapseColumn={() => setPrefs((p) => ({ ...p, rightCollapsed: true }))}>
+              <Section title="Members" count={rs.maxMembers > 0 ? ROOM_TEXT.membersOf(rs.members.length, rs.maxMembers) : rs.members.length} countLabel={rs.maxMembers > 0 ? ROOM_TEXT.membersOfLong(rs.members.length, rs.maxMembers) : undefined} collapsed={prefs.membersCollapsed} onToggle={() => setPrefs((p) => ({ ...p, membersCollapsed: !p.membersCollapsed }))} onCollapseColumn={() => setPrefs((p) => ({ ...p, rightCollapsed: true }))}>
                 <MembersPanel
                   members={rs.members}
                   viewerIsHost={isHost}
@@ -795,7 +796,7 @@ export function roomEmptyState(rs: RoomState): { title: string; body: string; ac
   };
 }
 
-function Section(props: { title: string; count?: number; collapsed: boolean; onToggle: () => void; onCollapseColumn?: () => void; children: React.ReactNode }) {
+function Section(props: { title: string; count?: number | string; countLabel?: string; collapsed: boolean; onToggle: () => void; onCollapseColumn?: () => void; children: React.ReactNode }) {
   return (
     <section className="border-b border-border">
       <div className="flex items-center gap-1 pr-2">
@@ -804,7 +805,11 @@ function Section(props: { title: string; count?: number; collapsed: boolean; onT
             <Icon name={props.collapsed ? 'expand' : 'collapse'} />
           </span>
           <h2 className="font-brand text-sm font-bold tracking-wide">{props.title}</h2>
-          {props.count != null && <span className="tabular text-xs text-muted">{props.count}</span>}
+          {props.count != null && (
+            <span className="tabular text-xs text-muted" aria-label={props.countLabel} title={props.countLabel} data-testid={`${props.title.toLowerCase().replace(/\s+/g, '-')}-count`}>
+              {props.count}
+            </span>
+          )}
         </button>
         {props.onCollapseColumn && (
           <button type="button" className="rounded px-2 text-muted hover:text-text" aria-label="Collapse side panel (])" title="Collapse side panel (])" onClick={props.onCollapseColumn}>

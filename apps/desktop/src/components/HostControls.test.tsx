@@ -12,7 +12,7 @@ const rs = (over: Partial<NonNullable<RoomState['hostSettings']>> = {}, extra: P
   active: true,
   isHost: true,
   chatState: { enabled: false, slowModeSecs: 30, muted: false },
-  hostSettings: { preset: 'onlyMe', waitForEveryone: true, subDelayMs: 300, audioDelayMs: -200, locked: true, ...over },
+  hostSettings: { preset: 'onlyMe', waitForEveryone: true, subDelayMs: 300, audioDelayMs: -200, locked: true, maxMembers: 8, ...over },
   ...extra,
 });
 
@@ -43,7 +43,8 @@ function shown() {
     audio: (screen.getByLabelText('Audio delay in milliseconds') as HTMLInputElement).value,
     locked: (screen.getByRole('checkbox', { name: 'Lock the room (no new people)' }) as HTMLInputElement).checked,
     chat: (screen.getByRole('checkbox', { name: 'Chat enabled' }) as HTMLInputElement).checked,
-    slow: (screen.getByRole('combobox') as HTMLSelectElement).value,
+    slow: (screen.getByRole('combobox', { name: 'Slow mode' }) as HTMLSelectElement).value,
+    size: (screen.getByTestId('host-member-limit') as HTMLSelectElement).value,
   };
 }
 
@@ -52,7 +53,7 @@ describe('Host controls show the room state, before and after collapsing', () =>
     const room = rs();
     const first = show(room);
     const before = shown();
-    expect(before).toEqual({ everyone: 'false', onlyMe: 'true', wait: true, sub: '300', audio: '-200', locked: true, chat: false, slow: '30' });
+    expect(before).toEqual({ everyone: 'false', onlyMe: 'true', wait: true, sub: '300', audio: '-200', locked: true, chat: false, slow: '30', size: '8' });
     first.unmount(); // the section collapses
     show(room); // and opens again
     expect(shown()).toEqual(before);
@@ -88,5 +89,57 @@ describe('Host controls show the room state, before and after collapsing', () =>
     show(rs({ preset: 'custom' }));
     expect(shown()).toMatchObject({ everyone: 'false', onlyMe: 'false' });
     expect(screen.getByTestId('preset-note').textContent).toContain('Custom default permissions.');
+  });
+});
+
+describe('Room size (member limit) in the Host controls', () => {
+  const seated = (n: number): RoomState['members'] =>
+    Array.from({ length: n }, (_, i) => ({
+      id: i,
+      name: `P${i}`,
+      isHost: i === 0,
+      isYou: i === 0,
+      connected: true,
+      link: null,
+      media: 'ready',
+      buffering: false,
+      tracksInSync: true,
+      chatMuted: false,
+      permissions: { canPlayPause: true, canSeek: true, canChangeMedia: true, canChangeSpeed: true },
+      words: null,
+      torrent: null,
+      wait: null,
+    }));
+
+  it('shows the room value, sends a change, and disables sizes below the people seated', () => {
+    const onAction = vi.fn();
+    show(rs({}, { members: seated(5) }), onAction);
+    const sel = screen.getByTestId('host-member-limit') as HTMLSelectElement;
+    expect(sel.value).toBe('8');
+    const opt = (v: string) => [...sel.options].find((o) => o.value === v)!;
+    expect(opt('2').disabled).toBe(true);
+    expect(opt('4').disabled).toBe(true);
+    expect(opt('4').title).toMatch(/5 people already have a seat/);
+    expect(opt('8').disabled).toBe(false);
+    expect(opt('16').disabled).toBe(false);
+    fireEvent.change(sel, { target: { value: '16' } });
+    expect(onAction).toHaveBeenCalledWith({ type: 'setMaxMembers', max: 16 });
+    expect(sel.value).toBe('8'); // until the host state says otherwise
+    expect(screen.getByTestId('host-member-limit-warning').textContent).toContain('More members need a faster connection and computer');
+  });
+
+  it('survives collapse and re-open', () => {
+    const room = rs({ maxMembers: 4 }, { members: seated(2) });
+    const first = show(room);
+    expect((screen.getByTestId('host-member-limit') as HTMLSelectElement).value).toBe('4');
+    first.unmount();
+    show(room);
+    expect((screen.getByTestId('host-member-limit') as HTMLSelectElement).value).toBe('4');
+  });
+
+  it('offers exactly 2, 4, 8, 12 and 16', () => {
+    show(rs());
+    const sel = screen.getByTestId('host-member-limit') as HTMLSelectElement;
+    expect([...sel.options].map((o) => o.value)).toEqual(['2', '4', '8', '12', '16']);
   });
 });

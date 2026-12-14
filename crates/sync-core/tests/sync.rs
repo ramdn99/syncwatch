@@ -28,6 +28,7 @@ fn joined_member() -> MemberMachine {
         your_permissions: Permissions::ALL,
         chat: vec![],
         chat_state: ChatState::default(),
+        max_members: 12,
     };
     m.handle(
         clock(0),

@@ -2,12 +2,16 @@ import { useState } from 'react';
 import type { Track, TrackSelection } from '../lib/player';
 import { chatStatus, permsSummary, type RoomAction, type RoomState } from '../lib/room';
 import { TrackList } from './TrackList';
+import { MemberLimitSelect } from './MemberLimit';
 
 type Preset = 'everyone' | 'onlyMe';
 
 export interface HostControlsProps {
   isHost: boolean;
-  room: Pick<RoomState, 'locked' | 'chatState' | 'myPermissions' | 'isHost' | 'externals' | 'declined' | 'active' | 'hostSettings'>;
+  room: Pick<RoomState, 'locked' | 'chatState' | 'myPermissions' | 'isHost' | 'externals' | 'declined' | 'active' | 'hostSettings'> & {
+    /** People with a seat now, kept seats included (the live size can never go below it). */
+    members?: RoomState['members'];
+  };
   /** Host: send external files above the 1 GB audio / 20 MB subtitle ceilings. */
   noLimit?: boolean;
   onNoLimit?: (on: boolean) => void;
@@ -94,6 +98,15 @@ export function HostControls(p: HostControlsProps) {
               <input type="checkbox" checked={p.noLimit ?? false} onChange={(e) => p.onNoLimit?.(e.target.checked)} className="accent-[#E8A33D]" />
               No size limit for added files
             </label>
+          )}
+          {hs && (
+            <MemberLimitSelect
+              value={hs.maxMembers}
+              seats={room.members?.length ?? 1}
+              onChange={(max) => p.onAction({ type: 'setMaxMembers', max })}
+              testId="host-member-limit"
+              compact
+            />
           )}
           <label className="flex items-center gap-2">
             <input type="checkbox" checked={locked} onChange={(e) => p.onAction({ type: 'lock', locked: e.target.checked })} className="accent-[#E8A33D]" />

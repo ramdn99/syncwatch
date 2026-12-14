@@ -28,6 +28,8 @@ pub struct AppPrefs {
     pub invite_ttl_mins: u32,
     /// Manual invites: how long a dropped member's seat is kept for a re-invite, minutes.
     pub seat_keep_mins: u32,
+    /// Members including the host a new room admits (2, 4, 8, 12 or 16).
+    pub max_members: u8,
     /// Check GitHub for a newer release when SyncWatch starts (Milestone 9, Settings, About).
     pub check_updates: bool,
     /// "Skip this version": no prompt for exactly this version (a newer one prompts again).
@@ -44,6 +46,7 @@ impl Default for AppPrefs {
             no_limit_default: false,
             invite_ttl_mins: 10,
             seat_keep_mins: 5,
+            max_members: syncwatch_protocol::limits::DEFAULT_MEMBER_LIMIT,
             check_updates: true,
             skip_version: String::new(),
         }
@@ -87,6 +90,9 @@ impl AppPrefs {
                 .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
         {
             return Err("Unknown version.".into());
+        }
+        if !syncwatch_protocol::limits::MEMBER_LIMITS.contains(&self.max_members) {
+            return Err("The member limit must be 2, 4, 8, 12 or 16.".into());
         }
         if !matches!(self.preset.as_str(), "everyone" | "onlyMe") {
             return Err("Unknown permission preset.".into());
@@ -194,6 +200,14 @@ mod tests {
                 preset: "x".into(),
                 ..d.clone()
             },
+            AppPrefs {
+                max_members: 3,
+                ..d.clone()
+            },
+            AppPrefs {
+                max_members: 17,
+                ..d.clone()
+            },
         ] {
             assert!(bad.validate().is_err(), "{bad:?}");
         }
@@ -228,6 +242,11 @@ pub fn defaults_from_toml(text: &str) -> AppPrefs {
             "no_limit_default" => p.no_limit_default = flag().unwrap_or(p.no_limit_default),
             "invite_ttl_mins" => p.invite_ttl_mins = num().unwrap_or(p.invite_ttl_mins),
             "seat_keep_mins" => p.seat_keep_mins = num().unwrap_or(p.seat_keep_mins),
+            "max_members" => {
+                p.max_members = num()
+                    .and_then(|n| u8::try_from(n).ok())
+                    .unwrap_or(p.max_members)
+            }
             "check_updates" => p.check_updates = flag().unwrap_or(p.check_updates),
             "preset" => {
                 let s = v.trim_matches('"');

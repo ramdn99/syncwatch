@@ -140,5 +140,11 @@
     "action": {
       "type": "declineMagnet"
     }
+  },
+  {
+    "action": {
+      "type": "setMaxMembers",
+      "max": 8
+    }
   }
 ]

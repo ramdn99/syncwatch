@@ -288,6 +288,8 @@ pub struct Snapshot {
     pub chat: Vec<ChatMessage>,
     /// Your chat state (global switch, slow mode, whether you are muted).
     pub chat_state: ChatState,
+    /// Members including the host this room admits (protocol 5).
+    pub max_members: u8,
 }
 
 /// Everything that moves with the host role (spec section 9 "Host transfer").
@@ -311,6 +313,8 @@ pub struct HostHandover {
     pub next_external_id: u32,
     /// "Wait for everyone before playing" (protocol 4).
     pub wait_for_everyone: bool,
+    /// The member limit (protocol 5).
+    pub max_members: u8,
 }
 
 /// The room switches to new media (or to none). Everyone stops the old source completely.
@@ -343,6 +347,8 @@ pub enum Command {
     },
     HostTransfer(Box<HostHandover>),
     RoomClosed,
+    /// To everyone: the room's member limit changed (protocol 5).
+    MemberLimit(u8),
     /// To the designated successor only (the lowest connected member id): what it needs to
     /// keep the room's rules if the host crashes. Sent again whenever it changes. ADR 0007.
     Succession(Box<SuccessionState>),
@@ -360,6 +366,8 @@ pub struct SuccessionState {
     pub locked: bool,
     /// "Wait for everyone before playing" (protocol 4).
     pub wait_for_everyone: bool,
+    /// The member limit (protocol 5; 0 = unknown, the default applies).
+    pub max_members: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

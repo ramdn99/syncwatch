@@ -37,6 +37,8 @@ pub struct MemberMachine {
     /// Highest chat id/seq seen (a successor host continues above it, so ids never collide).
     last_chat_seq: u64,
     pub closed: bool,
+    /// The room's member limit as the host last said (0 = not known yet).
+    pub max_members: u8,
 }
 
 impl MemberMachine {
@@ -64,6 +66,7 @@ impl MemberMachine {
             handover: None,
             last_chat_seq: 0,
             closed: false,
+            max_members: 0,
         }
     }
 
@@ -133,6 +136,11 @@ impl MemberMachine {
             locked: rules.locked,
             next_external_id,
             wait_for_everyone: rules.wait_for_everyone,
+            max_members: if rules.max_members != 0 {
+                rules.max_members
+            } else {
+                self.max_members
+            },
         })
     }
 
@@ -154,6 +162,7 @@ impl MemberMachine {
             .unwrap_or_default();
         m.members = h.members.clone();
         m.chat_config = h.chat_config;
+        m.max_members = h.max_members;
         m.local = local;
         m.local.is_host = false;
         m.next_ping_us = i64::MIN;
@@ -338,6 +347,7 @@ impl MemberMachine {
             | UiAction::Kick(_)
             | UiAction::Ban(_)
             | UiAction::Lock(_)
+            | UiAction::SetMaxMembers(_)
             | UiAction::MakeHost(_)
             | UiAction::CloseRoom
             | UiAction::Moderate(_)
@@ -525,6 +535,7 @@ impl MemberMachine {
         self.members = s.members.clone();
         self.chat_config = s.chat_state.config;
         self.chat_state = s.chat_state;
+        self.max_members = s.max_members;
         self.last_status = None;
         self.next_ping_us = mono;
         self.pings_sent = 0;
@@ -532,6 +543,7 @@ impl MemberMachine {
         out.ui(UiEvent::Members(s.members));
         out.ui(UiEvent::Permissions(s.your_permissions));
         out.ui(UiEvent::ChatState(s.chat_state));
+        out.ui(UiEvent::MemberLimit(s.max_members));
         for m in s.chat {
             self.last_chat_seq = self.last_chat_seq.max(m.seq).max(m.id.0);
             if !self.local_mutes.contains(&m.sender) {
@@ -647,6 +659,10 @@ impl MemberMachine {
                 }
             }
             Command::Succession(s) => self.succession = Some(*s),
+            Command::MemberLimit(n) => {
+                self.max_members = n;
+                out.ui(UiEvent::MemberLimit(n));
+            }
             Command::RoomClosed => {
                 out.ui(UiEvent::RoomClosed);
                 out.player(PlayerCmd::Stop);

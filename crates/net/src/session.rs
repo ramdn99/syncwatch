@@ -350,6 +350,9 @@ struct Link {
     /// "open" only after all channels are open and its stats call returned, so the other
     /// side's first message can come first, which is likely over a relay). Replayed at open.
     early_auth: Vec<AuthMsg>,
+    /// Host, manual invites: admitted while the room was full. The connection is made only to
+    /// tell the joiner "The room is full", then closed.
+    reject_full: bool,
 }
 
 impl Link {
@@ -375,6 +378,7 @@ impl Link {
             connect_deadline: None,
             ice: String::new(),
             early_auth: Vec::new(),
+            reject_full: false,
         }
     }
 
@@ -1484,6 +1488,20 @@ impl RoomSession {
             if !self.joined_once {
                 self.set_phase(Phase::Authenticating, out);
             }
+        } else if self.peer.is_host() && l.reject_full {
+            // Admitted into a full room: tell the joiner, then close.
+            l.close_at = Some(now + FLUSH_US);
+            l.auth = LinkAuth::Done;
+            let msg = AuthMsg::Rejected {
+                reason: AuthReject::Full,
+                retry_after_ms: 0,
+            };
+            tracing::info!(
+                link = peer,
+                "the room is full: the joiner is told and the link closes"
+            );
+            self.send_auth(peer, &msg, out);
+            return;
         } else if self.peer.is_host() {
             let fps = Fingerprints {
                 member: remote,
@@ -2387,9 +2405,44 @@ impl RoomSession {
         let Some(r) = p.reply.clone() else {
             return;
         };
-        p.state = InvState::Admitted;
+        // The room limit, counted on the main host: seats taken (kept seats included) plus
+        // members admitted but not in yet. A member with a kept seat always gets back in.
+        let admitted = self
+            .invites
+            .values()
+            .filter(|i| i.state == InvState::Admitted)
+            .count();
+        let full = match &self.peer {
+            Peer::Host(h) if h.seat_of(&r.member).is_none() => {
+                let taken = h.seat_count() + admitted;
+                let max = usize::from(h.max_members());
+                (taken >= max).then_some((taken.min(max), max))
+            }
+            _ => None,
+        };
+        let Some(p) = self.invites.get_mut(&id) else {
+            return;
+        };
         let link = p.link;
         let words = p.words;
+        if let Some((taken, max)) = full {
+            let why = format!("The room is full: {taken} of {max}");
+            tracing::info!(taken, max, "admit refused: the room is full");
+            p.state = InvState::Refused;
+            p.reason = Some(why.clone());
+            out.push(Output::Ui(RoomUi::InviteError(why)));
+            if let Some(l) = self.links.get_mut(&link) {
+                l.reject_full = true;
+                l.expect_fp = r.fingerprint();
+                l.connect_deadline = Some(now + CONNECT_WAIT_US);
+            }
+            for data in r.signals() {
+                out.push(Output::RemoteSignal { peer: link, data });
+            }
+            self.publish_invites(out);
+            return;
+        }
+        p.state = InvState::Admitted;
         if let Some(l) = self.links.get_mut(&link) {
             l.expect_fp = r.fingerprint();
             l.manual_words = words;

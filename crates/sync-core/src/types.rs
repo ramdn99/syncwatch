@@ -163,6 +163,8 @@ pub enum UiAction {
     Kick(MemberId),
     Ban(MemberId),
     Lock(bool),
+    /// The room's member limit (one of `limits::MEMBER_LIMITS`, never below the seats taken).
+    SetMaxMembers(u8),
     MakeHost(MemberId),
     CloseRoom,
     Moderate(Moderation),
@@ -230,12 +232,16 @@ pub struct HostSettings {
     pub sub_delay_ms: i32,
     pub audio_delay_ms: i32,
     pub locked: bool,
+    /// Members including the host this room admits (one of `limits::MEMBER_LIMITS`).
+    pub max_members: u8,
 }
 
 /// UI notifications.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiEvent {
     HostSettings(HostSettings),
+    /// The room's member limit (everyone: from the snapshot and on every change).
+    MemberLimit(u8),
     Joining,
     Joined {
         me: MemberId,

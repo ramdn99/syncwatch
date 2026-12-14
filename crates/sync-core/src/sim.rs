@@ -268,6 +268,13 @@ pub struct Node {
     pub meta_received: Vec<(Infohash, Vec<u8>)>,
     next_tick: i64,
     pending_events: Vec<(i64, Event)>,
+    /// Encoded room bytes this node sent (frames, before transport overhead) and how many.
+    pub tx_bytes: u64,
+    pub tx_msgs: u64,
+    /// Of those, external-file chunk bytes (a one-off transfer, not steady room traffic).
+    pub tx_file_bytes: u64,
+    /// Real CPU time spent inside this node's state machine (measurement only).
+    pub cpu_ns: u128,
 }
 
 impl Node {
@@ -355,6 +362,10 @@ impl World {
             meta_received: Vec::new(),
             next_tick: 0,
             pending_events: Vec::new(),
+            tx_bytes: 0,
+            tx_msgs: 0,
+            tx_file_bytes: 0,
+            cpu_ns: 0,
         });
         self.nodes.len() - 1
     }
@@ -409,7 +420,9 @@ impl World {
         let clock = self.clock(idx);
         let node = &mut self.nodes[idx];
         let (identity, name) = (node.identity, node.cfg.name.clone());
+        let t0 = std::time::Instant::now();
         let effects = node.peer.handle(clock, ev, identity, &name);
+        node.cpu_ns += t0.elapsed().as_nanos();
         self.dispatch(idx, effects);
     }
 
@@ -463,6 +476,11 @@ impl World {
             Err(e) => panic!("sim: message failed validation: {e:?} {msg:?}"),
         };
         *self.traffic.entry(format!("{:?}", msg.kind())).or_default() += 1;
+        self.nodes[from].tx_bytes += frame.len() as u64;
+        self.nodes[from].tx_msgs += 1;
+        if matches!(msg, Message::FileChunk { .. }) {
+            self.nodes[from].tx_file_bytes += frame.len() as u64;
+        }
         self.nodes[from].sent.push((self.now, msg.clone()));
         let link = if self.nodes[from].peer.is_host() {
             self.nodes[to].cfg.link

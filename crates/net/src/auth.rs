@@ -759,6 +759,21 @@ impl MemberAuth {
                     password_ignored: !password_required && self.password.is_some(),
                 }
             }
+            // The host refuses before its hello when the room cannot take us at all (full):
+            // a final answer, never a password retry.
+            (
+                MemberState::AwaitHostHello,
+                AuthMsg::Rejected {
+                    reason: reason @ (AuthReject::Full | AuthReject::Locked | AuthReject::Banned),
+                    ..
+                },
+            ) => {
+                self.state = MemberState::Failed;
+                MemberStep::Rejected {
+                    reason,
+                    retry_after_ms: 0,
+                }
+            }
             (
                 MemberState::AwaitHostSpake | MemberState::AwaitHostConfirm,
                 AuthMsg::Rejected {

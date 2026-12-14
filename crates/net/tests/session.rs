@@ -2124,3 +2124,111 @@ fn a_late_retry_is_not_cut_off_by_the_members_own_auth_timeout() {
     assert!(w.in_room(m), "{:?} {:?}", w.phases(m), w.nodes[m].ended);
     assert_eq!(w.connected(h), 1);
 }
+
+// ---- Member limit (2 to 16, the host counts as one): enforced on the main host at Admit ----
+
+fn join_by_invite(w: &mut World, h: usize, name: &str, seed: u8) -> usize {
+    let (id, text) = w.make_invite(h, None);
+    let (m, reply) = w.answer(name, seed, &text, None);
+    w.admit_by_reply(h, &id, &reply);
+    m
+}
+
+#[test]
+fn admit_into_a_full_room_tells_the_host_and_the_joiner_and_keeps_everyone_else() {
+    let mut w = World::new();
+    let h = w.host_manual("Hana", 1, None);
+    w.ui_action(h, UiAction::SetMaxMembers(2));
+    let a = join_by_invite(&mut w, h, "Ana", 2);
+    assert!(w.in_room(a));
+    // A pending invite takes no seat: making one and getting its reply is fine.
+    let (id, text) = w.make_invite(h, None);
+    let (b, reply) = w.answer("Bo", 3, &text, None);
+    w.admit_by_reply(h, &id, &reply);
+    assert!(
+        w.invite_errors(h)
+            .iter()
+            .any(|e| e == "The room is full: 2 of 2"),
+        "{:?}",
+        w.invite_errors(h)
+    );
+    let inv = w.invites(h).into_iter().find(|i| i.id == id).unwrap();
+    assert_eq!(inv.status, "refused");
+    assert_eq!(inv.reason.as_deref(), Some("The room is full: 2 of 2"));
+    w.run_for(1_000_000);
+    assert_eq!(
+        ended(&w, b),
+        Some(EndReason::AuthRejected {
+            reason: "Full".into()
+        }),
+        "the joiner is told the room is full"
+    );
+    assert!(w.in_room(a), "nobody already in the room is affected");
+    assert_eq!(w.members(h).len(), 2);
+}
+
+#[test]
+fn a_kept_seat_counts_but_its_owner_gets_back_into_a_full_room() {
+    let mut w = World::new();
+    let h = w.host_manual("Hana", 1, None);
+    w.ui_action(h, UiAction::SetMaxMembers(2));
+    let a = join_by_invite(&mut w, h, "Ana", 2);
+    let seat = w.members(h).iter().find(|i| !i.is_host).unwrap().id;
+    let link = w.host_link_of(a);
+    w.close_sim(a, link);
+    w.input(
+        a,
+        Input::Transport(TransportEvent::Closed {
+            peer: link,
+            reason: "gone".into(),
+        }),
+    );
+    w.settle();
+    w.run_for(2_000_000);
+    // A stranger cannot take the kept seat.
+    let (id, text) = w.make_invite(h, None);
+    let (s, reply) = w.answer("Stranger", 3, &text, None);
+    w.admit_by_reply(h, &id, &reply);
+    w.run_for(1_000_000);
+    assert!(matches!(ended(&w, s), Some(EndReason::AuthRejected { .. })));
+    // The owner, re-invited, gets its seat back.
+    let (rid, rtext) = w.make_invite(h, Some(seat));
+    let (a2, rreply) = w.answer("Ana", 2, &rtext, None);
+    w.admit_by_reply(h, &rid, &rreply);
+    assert!(w.in_room(a2));
+    assert!(w.members(h).iter().any(|i| i.id == seat && i.connected));
+}
+
+#[test]
+fn sixteen_people_share_one_room_over_invites() {
+    let mut w = World::new();
+    let h = w.host_manual("Hana", 1, None);
+    w.ui_action(h, UiAction::SetMaxMembers(16));
+    let mut ms = Vec::new();
+    for i in 0..15u8 {
+        ms.push(join_by_invite(&mut w, h, &format!("M{i}"), 10 + i));
+    }
+    w.run_for(2_000_000);
+    for m in &ms {
+        assert!(w.in_room(*m), "member {m} is in");
+    }
+    assert_eq!(w.members(h).len(), 16);
+    for m in &ms {
+        assert_eq!(w.members(*m).len(), 16, "everyone sees all 16");
+    }
+    chat(&mut w, ms[14], "sixteen");
+    for i in std::iter::once(h).chain(ms.iter().copied()) {
+        assert_eq!(w.chats(i), vec!["sixteen"]);
+    }
+    // The seventeenth is refused.
+    let (id, text) = w.make_invite(h, None);
+    let (x, reply) = w.answer("X", 40, &text, None);
+    w.admit_by_reply(h, &id, &reply);
+    w.run_for(1_000_000);
+    assert!(
+        w.invite_errors(h)
+            .iter()
+            .any(|e| e == "The room is full: 16 of 16")
+    );
+    assert!(matches!(ended(&w, x), Some(EndReason::AuthRejected { .. })));
+}

@@ -18,7 +18,7 @@ use syncwatch_protocol::*;
 pub struct HostConfig {
     pub identity: Identity,
     pub display_name: String,
-    /// Members including the host; never above `limits::MAX_MEMBERS`.
+    /// Members including the host (snapped to a `limits::MEMBER_LIMITS` choice; 12 by default).
     pub max_members: usize,
     pub gate_timeout_us: i64,
     /// External file ceilings; `None` = "No limit".
@@ -34,7 +34,7 @@ impl HostConfig {
         Self {
             identity,
             display_name: sanitize_name(display_name),
-            max_members: MAX_MEMBERS,
+            max_members: DEFAULT_MEMBER_LIMIT as usize,
             gate_timeout_us: GATE_TIMEOUT_US,
             max_external_sub: Some(DEFAULT_MAX_EXTERNAL_SUB),
             max_external_audio: Some(DEFAULT_MAX_EXTERNAL_AUDIO),
@@ -79,6 +79,8 @@ pub struct HostMachine {
     closed: bool,
     /// The Host-controls settings last shown to the UI (sent again only when they change).
     settings_shown: Option<HostSettings>,
+    /// Members including the host this room admits (a `MEMBER_LIMITS` choice).
+    max_members: u8,
 }
 
 impl HostMachine {
@@ -86,8 +88,10 @@ impl HostMachine {
         let me = MemberId::HOST;
         let mut cfg = cfg;
         cfg.max_members = cfg.max_members.clamp(2, MAX_MEMBERS);
+        let max_members = member_limit(cfg.max_members as u8);
         let gate = Gate::new(cfg.gate_timeout_us);
         Self {
+            max_members,
             cfg,
             me,
             local: {
@@ -151,7 +155,13 @@ impl HostMachine {
         let next_member_id = h.members.iter().map(|m| m.id.0).max().unwrap_or(0) + 1;
         let mut gate = Gate::new(cfg.gate_timeout_us);
         gate.wait_for_everyone = h.wait_for_everyone;
+        let max_members = if h.max_members == 0 {
+            DEFAULT_MEMBER_LIMIT
+        } else {
+            member_limit(h.max_members)
+        };
         let mut host = Self {
+            max_members,
             gate,
             cfg,
             me,
@@ -274,6 +284,17 @@ impl HostMachine {
         self.locked
     }
 
+    /// Members including the host this room admits.
+    pub fn max_members(&self) -> u8 {
+        self.max_members
+    }
+
+    /// Seats taken: the host, connected members and kept seats of dropped members (a kept
+    /// seat counts until its owner is back or the keep time is over).
+    pub fn seat_count(&self) -> usize {
+        1 + self.members.len()
+    }
+
     pub fn bans(&self) -> &[Identity] {
         &self.bans
     }
@@ -371,6 +392,7 @@ impl HostMachine {
             bans: self.bans.clone(),
             locked: self.locked,
             wait_for_everyone: self.gate.wait_for_everyone,
+            max_members: self.max_members,
         }
     }
 
@@ -393,13 +415,18 @@ impl HostMachine {
             sub_delay_ms: self.tracks.sub_delay_ms,
             audio_delay_ms: self.tracks.audio_delay_ms,
             locked: self.locked,
+            max_members: self.max_members,
         }
     }
 
     fn emit_settings(&mut self, out: &mut Out) {
         let s = self.host_settings();
+        let prev_limit = self.settings_shown.map(|p| p.max_members);
         if self.settings_shown != Some(s) {
             self.settings_shown = Some(s);
+            if prev_limit != Some(s.max_members) {
+                out.ui(UiEvent::MemberLimit(s.max_members));
+            }
             out.ui(UiEvent::HostSettings(s));
         }
     }
@@ -535,10 +562,6 @@ impl HostMachine {
             out.ui(UiEvent::Members(infos.clone()));
             self.broadcast_cmd(Command::Members(infos), out);
         }
-    }
-
-    fn connected_count(&self) -> usize {
-        1 + self.members.values().filter(|m| m.connected).count()
     }
 
     // ------------------------------------------------------------------ gate --------------
@@ -717,7 +740,8 @@ impl HostMachine {
                 if self.locked {
                     return reject(RejectReason::Locked, out);
                 }
-                if self.connected_count() >= self.cfg.max_members {
+                // Kept seats of dropped members count: their owners may come back.
+                if self.seat_count() >= self.max_members as usize {
                     return reject(RejectReason::Full, out);
                 }
                 self.next_member_id = self.next_member_id.max(member.0 + 1);
@@ -745,6 +769,7 @@ impl HostMachine {
             your_permissions: self.members.get(&id).map(|e| e.perms).unwrap_or_default(),
             chat: self.chat.snapshot(),
             chat_state: self.chat_state_for(id),
+            max_members: self.max_members,
         };
         out.push(Effect::SendTo(id, Message::Welcome(Box::new(snapshot))));
         // Late joiners and reconnects get the torrent metadata with the media state.
@@ -1249,6 +1274,7 @@ impl HostMachine {
                 self.try_resume(now, out);
             }
             UiAction::Lock(l) => self.locked = l,
+            UiAction::SetMaxMembers(n) => self.set_max_members(n, out),
             UiAction::MakeHost(m) => self.make_host(m, out),
             UiAction::CloseRoom => {
                 self.broadcast_cmd(Command::RoomClosed, out);
@@ -1312,6 +1338,20 @@ impl HostMachine {
         }
     }
 
+    /// A new member limit: one of the choices, never below the seats taken now (lowering it to
+    /// the current count only stops new admissions; nobody is removed).
+    fn set_max_members(&mut self, n: u8, out: &mut Out) {
+        if !MEMBER_LIMITS.contains(&n) || (n as usize) < self.seat_count() {
+            return out.ui(UiEvent::Notice(Notice::RequestDenied {
+                reason: DenyReason::Invalid,
+            }));
+        }
+        if n != self.max_members {
+            self.max_members = n;
+            self.broadcast_cmd(Command::MemberLimit(n), out);
+        }
+    }
+
     fn make_host(&mut self, m: MemberId, out: &mut Out) {
         let Some(target) = self.members.get(&m).filter(|e| e.connected) else {
             return;
@@ -1350,6 +1390,7 @@ impl HostMachine {
             locked: self.locked,
             next_external_id: self.next_external_id,
             wait_for_everyone: self.gate.wait_for_everyone,
+            max_members: self.max_members,
         };
         self.broadcast_cmd(Command::HostTransfer(Box::new(h.clone())), out);
         out.ui(UiEvent::HostChanged { new_host: m });

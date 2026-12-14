@@ -28,7 +28,9 @@ use serde::{Deserialize, Serialize};
 /// the session ends such a join with the reason "version" (crates/net, session tests
 /// `an_older_member_is_told_the_versions_differ`, `a_member_of_another_version_than_the_host_is_told_so`).
 /// 4 (Milestone 9): "wait for everyone" moves with the host role (HostHandover, SuccessionState).
-pub const PROTOCOL_VERSION: u16 = 4;
+/// 5 (Milestone 9): the member limit (2 to 16), the succession term in every envelope, standby
+/// links to the successors and co-hosts (ADR 0016).
+pub const PROTOCOL_VERSION: u16 = 5;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Envelope {

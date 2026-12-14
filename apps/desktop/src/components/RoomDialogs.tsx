@@ -3,6 +3,9 @@ import { endText, friendlyError, loadName, PASSWORD_IGNORED_TEXT, room, saveName
 import { ERRORS, isNoServer } from '../strings/errors';
 import { INVITE_TEXT } from '../strings/invites';
 import { InviteJoin } from './InviteJoin';
+import { MemberLimitSelect } from './MemberLimit';
+import { prefs } from '../screens/Settings';
+import { DEFAULT_MEMBER_LIMIT } from '../strings/room';
 import { PasswordRetry, type NeedPassword } from './PasswordRetry';
 
 /** Create or join a room: display name, (code), optional password. */
@@ -14,6 +17,15 @@ export function RoomEntryDialog(props: { mode: 'create' | 'join'; onClose: () =>
   const [error, setError] = useState<string | null>(null);
   const [ignoredNotice, setIgnoredNotice] = useState(false);
   const [roomName, setRoomName] = useState('');
+  // The room size starts at the default from Settings > Room defaults.
+  const [maxMembers, setMaxMembers] = useState<number>(DEFAULT_MEMBER_LIMIT);
+  useEffect(() => {
+    if (props.mode !== 'create') return;
+    void prefs
+      .get()
+      .then((p) => setMaxMembers(p.maxMembers ?? DEFAULT_MEMBER_LIMIT))
+      .catch(() => {});
+  }, [props.mode]);
   // Release builds join with manual invites (ADR 0014); dev builds may use a signaling server.
   const [handshake, setHandshake] = useState<'manual' | 'signaling'>('manual');
   useEffect(() => {
@@ -36,7 +48,7 @@ export function RoomEntryDialog(props: { mode: 'create' | 'join'; onClose: () =>
     setBusy(true);
     try {
       saveName(name.trim());
-      const outcome = create ? await room.create(name, password || null, manual ? roomName.trim() || null : null) : await room.join(name, code, password || null);
+      const outcome = create ? await room.create(name, password || null, manual ? roomName.trim() || null : null, maxMembers) : await room.join(name, code, password || null);
       if (outcome.status === 'ended') {
         setError(endText(outcome.ended) ?? 'Could not join the room.');
         return;
@@ -120,6 +132,7 @@ export function RoomEntryDialog(props: { mode: 'create' | 'join'; onClose: () =>
             <span className="mt-1 block text-xs text-muted">{INVITE_TEXT.createIntro}</span>
           </label>
         )}
+        {create && <MemberLimitSelect value={maxMembers} onChange={setMaxMembers} testId="create-member-limit" compact />}
         {!create && !manual && (
           <label className="block text-sm">
             <span className="text-muted">Room code</span>

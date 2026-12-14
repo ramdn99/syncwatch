@@ -292,6 +292,7 @@ pub struct HostSettingsDto {
     sub_delay_ms: i32,
     audio_delay_ms: i32,
     locked: bool,
+    max_members: u8,
 }
 
 impl From<syncwatch_sync_core::HostSettings> for HostSettingsDto {
@@ -306,6 +307,7 @@ impl From<syncwatch_sync_core::HostSettings> for HostSettingsDto {
             sub_delay_ms: s.sub_delay_ms,
             audio_delay_ms: s.audio_delay_ms,
             locked: s.locked,
+            max_members: s.max_members,
         }
     }
 }
@@ -398,6 +400,8 @@ pub struct RoomStateDto {
     relay_warning: Option<String>,
     /// Host only: what the Host controls show, always from the host's own state (sync-core).
     host_settings: Option<HostSettingsDto>,
+    /// The room's member limit, host included (everyone; 0 until the host says).
+    max_members: u8,
     diag: DiagDto,
     /// The room's current media epoch (chat chips of older epochs are not seekable).
     media_epoch: u64,
@@ -822,6 +826,7 @@ impl Mirror {
                 };
             }
             UiEvent::HostSettings(s) => self.s.host_settings = Some(s.into()),
+            UiEvent::MemberLimit(n) => self.s.max_members = n,
             UiEvent::Gate(g) => {
                 if g.active != self.s.gate.active {
                     self.event(if g.active {
@@ -1247,6 +1252,8 @@ enum Mode {
     Create {
         password: Option<String>,
         room_name: String,
+        /// Members including the host (a `MEMBER_LIMITS` choice).
+        max_members: u8,
     },
     Join {
         room: String,
@@ -1364,7 +1371,12 @@ async fn start(app: AppHandle, name: String, mode: Mode) -> Result<EntryOutcome,
         key: m.key.clone(),
         display_name: name,
         ice,
-        max_members: limits::MAX_MEMBERS as u8,
+        // A new room: the host's choice (Create dialog, default from Settings). Joining: the
+        // host's room decides; this value is not used.
+        max_members: match &mode {
+            Mode::Create { max_members, .. } => *max_members,
+            _ => limits::MAX_MEMBERS as u8,
+        },
         gate_timeout_us: Some(prefs.gate_timeout_us()),
         handshake,
     };
@@ -1564,6 +1576,7 @@ async fn drive(
         Mode::Create {
             password,
             room_name,
+            ..
         } => {
             rt.mirror.s.has_password = password.is_some();
             let (mut s, mut outs) = if manual {
@@ -2347,8 +2360,14 @@ pub async fn room_create(
     name: String,
     password: Option<String>,
     room_name: Option<String>,
+    max_members: Option<u8>,
 ) -> Result<EntryOutcome, String> {
     let password = password.filter(|p| !p.is_empty());
+    let max_members = match max_members {
+        Some(n) if limits::MEMBER_LIMITS.contains(&n) => n,
+        Some(_) => return Err("The member limit must be 2, 4, 8, 12 or 16.".into()),
+        None => app.state::<crate::prefs::PrefsService>().get().max_members,
+    };
     if password.as_ref().is_some_and(|p| p.len() > 256) {
         return Err("That password is too long.".into());
     }
@@ -2361,6 +2380,7 @@ pub async fn room_create(
         Mode::Create {
             password,
             room_name,
+            max_members,
         },
     )
     .await
@@ -2591,6 +2611,10 @@ pub enum RoomActionIn {
         kind: String,
         ms: i32,
     },
+    /// Host: the room's member limit (2, 4, 8, 12 or 16; never below the seats taken).
+    SetMaxMembers {
+        max: u8,
+    },
 }
 
 impl RoomActionIn {
@@ -2621,6 +2645,7 @@ impl RoomActionIn {
             RoomActionIn::SetDelay { .. } => "setDelay",
             RoomActionIn::AcceptMagnet => "acceptMagnet",
             RoomActionIn::DeclineMagnet => "declineMagnet",
+            RoomActionIn::SetMaxMembers { .. } => "setMaxMembers",
         }
     }
 }
@@ -2686,6 +2711,7 @@ fn to_ui_action(action: RoomActionIn) -> Result<UiAction, String> {
         RoomActionIn::CancelDownload { external_id } => {
             UiAction::CancelExternalDownload(ExternalId(external_id))
         }
+        RoomActionIn::SetMaxMembers { max } => UiAction::SetMaxMembers(max),
         RoomActionIn::SetDelay { kind, ms } => {
             let ms = ms.clamp(-600_000, 600_000);
             match kind.as_str() {
@@ -3053,7 +3079,7 @@ pub fn dev_autoroom(app: &AppHandle) {
         }
         let manual = std::env::var("SYNCWATCH_HANDSHAKE").as_deref() == Ok("manual");
         let res = if role == "host" && manual {
-            let r = room_create(app.clone(), name, password, None).await;
+            let r = room_create(app.clone(), name, password, None, None).await;
             let app2 = app.clone();
             let file2 = file.clone();
             tauri::async_runtime::spawn(dev_invite_host(app2, file2));
@@ -3078,7 +3104,7 @@ pub fn dev_autoroom(app: &AppHandle) {
             }
             r
         } else if role == "host" {
-            let r = room_create(app.clone(), name, password, None).await;
+            let r = room_create(app.clone(), name, password, None, None).await;
             // Publish the code once it exists.
             for _ in 0..100 {
                 let code = app
@@ -3345,7 +3371,7 @@ mod tests {
         action: RoomActionIn,
     }
 
-    const ALL_VARIANTS: [&str; 23] = [
+    const ALL_VARIANTS: [&str; 24] = [
         "acceptMagnet",
         "declineMagnet",
         "play",
@@ -3369,6 +3395,7 @@ mod tests {
         "localMute",
         "waitForEveryone",
         "proceedWithMismatch",
+        "setMaxMembers",
     ];
 
     /// Contract: every payload the TypeScript UI builds (written by `room.contract.test.ts`)

@@ -19,8 +19,22 @@ pub const MAX_TITLE_BYTES: usize = 256;
 pub const MAX_LANG_BYTES: usize = 16;
 pub const MAX_CODEC_BYTES: usize = 32;
 pub const MAX_FORMAT_BYTES: usize = 16;
-/// Members including the host (configurable down, never up).
-pub const MAX_MEMBERS: usize = 12;
+/// Members including the host: the largest member limit a room can have.
+pub const MAX_MEMBERS: usize = 16;
+/// The member limits a host can choose (the host counts as one).
+pub const MEMBER_LIMITS: [u8; 5] = [2, 4, 8, 12, 16];
+/// The member limit of a new room unless the host picks another one.
+pub const DEFAULT_MEMBER_LIMIT: u8 = 12;
+
+/// A member limit as a valid choice: the largest choice not above `n` (at least 2).
+pub fn member_limit(n: u8) -> u8 {
+    MEMBER_LIMITS
+        .iter()
+        .rev()
+        .copied()
+        .find(|c| *c <= n)
+        .unwrap_or(MEMBER_LIMITS[0])
+}
 pub const MAX_MANIFEST_ENTRIES: usize = 32;
 /// Snapshot carries at most this many recent chat messages.
 pub const SNAPSHOT_CHAT: usize = 200;

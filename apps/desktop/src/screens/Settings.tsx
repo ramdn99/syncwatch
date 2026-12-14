@@ -9,6 +9,7 @@ import { IDLE_UPDATE, onUpdateState, updates, type UpdateState } from '../lib/up
 import { settingsText } from '../strings/connection-help';
 import { Icon } from '../ui/icons';
 import { SettingsConnection } from './SettingsConnection';
+import { MemberLimitSelect } from '../components/MemberLimit';
 
 /** Mirrors apps/desktop/src-tauri/src/prefs.rs. */
 export interface AppPrefs {
@@ -20,12 +21,14 @@ export interface AppPrefs {
   /** Manual invites (ADR 0014). */
   inviteTtlMins: number;
   seatKeepMins: number;
+  /** Members including the host a new room admits (2, 4, 8, 12 or 16). */
+  maxMembers: number;
   /** Check GitHub for a newer release at start (Milestone 9). */
   checkUpdates: boolean;
   /** "Skip this version". */
   skipVersion: string;
 }
-export const PREFS_DEFAULTS: AppPrefs = { hwdec: true, subScalePct: 100, preset: 'everyone', gateTimeoutSecs: 15, noLimitDefault: false, inviteTtlMins: 10, seatKeepMins: 5, checkUpdates: true, skipVersion: '' };
+export const PREFS_DEFAULTS: AppPrefs = { hwdec: true, subScalePct: 100, preset: 'everyone', gateTimeoutSecs: 15, noLimitDefault: false, inviteTtlMins: 10, seatKeepMins: 5, maxMembers: 12, checkUpdates: true, skipVersion: '' };
 export const prefs = {
   get: () => (inTauri() ? call<AppPrefs>('prefs_get') : Promise.resolve(PREFS_DEFAULTS)),
   set: (p: AppPrefs) => call<void>('prefs_set', { prefs: p }),
@@ -145,6 +148,7 @@ function RoomDefaultsSection({ p, save }: { p: AppPrefs; save: (p: AppPrefs) => 
         ))}
         <p className="text-xs text-muted">You can change it for each member in the room (Permissions...).</p>
       </fieldset>
+      <MemberLimitSelect value={p.maxMembers} onChange={(n) => save({ ...p, maxMembers: n })} testId="setting-member-limit" />
       <NumberSetting
         label="Wait for members"
         unit="seconds"

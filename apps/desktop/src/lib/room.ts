@@ -5,6 +5,7 @@ import { formatTime } from './time';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { inTauri } from './player';
+import { ROOM_TEXT } from '../strings/room';
 
 export type LinkState = 'connecting' | 'authenticating' | 'direct' | 'relayed' | 'reconnecting';
 export type Phase = 'connecting' | 'authenticating' | 'inRoom' | 'reconnecting';
@@ -161,6 +162,8 @@ export interface RoomState {
   relayWarning: string | null;
   /** Host only: what the Host controls show, from the host's own room state. */
   hostSettings: HostSettings | null;
+  /** The room's member limit, host included (0 until the host says). */
+  maxMembers: number;
   diag: RoomDiag;
   mediaEpoch: number;
   mediaDurationMs: number | null;
@@ -205,6 +208,7 @@ export interface HostSettings {
   subDelayMs: number;
   audioDelayMs: number;
   locked: boolean;
+  maxMembers: number;
 }
 
 export interface RoomDiag {
@@ -252,6 +256,7 @@ export const EMPTY_ROOM: RoomState = {
   passwordIgnored: false,
   relayWarning: null,
   hostSettings: null,
+  maxMembers: 0,
   diag: { relayOnly: false, iceServers: 0, signalingHost: '', signalingConnected: false, signalingReconnects: 0, events: [], rejected: [] },
   mediaEpoch: 0,
   mediaDurationMs: null,
@@ -292,7 +297,8 @@ export type RoomAction =
   | { type: 'cancelDownload'; externalId: number }
   | { type: 'setDelay'; kind: 'audio' | 'sub'; ms: number }
   | { type: 'acceptMagnet' }
-  | { type: 'declineMagnet' };
+  | { type: 'declineMagnet' }
+  | { type: 'setMaxMembers'; max: number };
 
 /**
  * One example of EVERY room action, exactly as the UI sends it. The Record type makes the
@@ -328,6 +334,7 @@ export const ROOM_ACTION_EXAMPLES: { [K in RoomAction['type']]: Extract<RoomActi
   setDelay: { type: 'setDelay', kind: 'sub', ms: -250 },
   acceptMagnet: { type: 'acceptMagnet' },
   declineMagnet: { type: 'declineMagnet' },
+  setMaxMembers: { type: 'setMaxMembers', max: 8 },
 };
 
 /** The arguments object passed to invoke('room_action', ...). */
@@ -337,7 +344,8 @@ export const call = <T>(cmd: string, args?: Record<string, unknown>): Promise<T>
   inTauri() ? invoke<T>(cmd, args) : Promise.reject(new Error('Rooms need the desktop app.'));
 
 export const room = {
-  create: (name: string, password: string | null, roomName: string | null = null) => call<EntryOutcome>('room_create', { name, password, roomName }),
+  create: (name: string, password: string | null, roomName: string | null = null, maxMembers: number | null = null) =>
+    call<EntryOutcome>('room_create', { name, password, roomName, maxMembers }),
   /** Manual invites: join with a pasted invite (the outcome is "reply" once the reply is ready). */
   joinInvite: (name: string, invite: string, password: string | null) => call<EntryOutcome>('room_join_invite', { name, invite, password }),
   /** Checks a pasted invite without joining (no network). */
@@ -511,6 +519,9 @@ export function endText(r: EndReason | null): string | null {
     case 'kicked':
       return r.banned ? 'The host removed you from the room and banned you for this session.' : 'The host removed you from the room.';
     case 'authRejected':
+      if (r.reason === 'Full') return ROOM_TEXT.roomFull;
+      if (r.reason === 'Locked') return 'This room is locked: the host is not letting new people in.';
+      if (r.reason === 'Banned') return 'You are banned from this room for this session.';
       return r.reason === 'TooManyAttempts'
         ? 'Too many wrong attempts. The host blocks new tries from you for 10 minutes. After that, ask the host for a fresh invite.'
         : 'The room did not accept you (the connection could not be verified).';
@@ -518,7 +529,7 @@ export function endText(r: EndReason | null): string | null {
       return r.reason === 'locked'
         ? 'This room is locked: the host is not letting new people in.'
         : r.reason === 'full'
-          ? 'This room is full.'
+          ? ROOM_TEXT.roomFull
           : r.reason === 'banned'
             ? 'You are banned from this room for this session.'
             : r.reason === 'version'
@@ -527,7 +538,7 @@ export function endText(r: EndReason | null): string | null {
     case 'noSuchRoom':
       return 'There is no room with that code. Check the code with the host.';
     case 'roomFull':
-      return 'This room is full.';
+      return ROOM_TEXT.roomFull;
     case 'hostNotVerified':
       return 'The host could not be verified, so the connection was closed for your safety.';
     case 'connectionLost':

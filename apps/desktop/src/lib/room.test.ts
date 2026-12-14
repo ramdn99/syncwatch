@@ -14,6 +14,9 @@ describe('room helpers', () => {
     expect(endText({ kind: 'refused', reason: 'full' })).toMatch(/full/);
     expect(endText({ kind: 'refused', reason: 'version' })).toMatch(/different version of SyncWatch/);
     expect(endText({ kind: 'authRejected', reason: 'TooManyAttempts' })).toMatch(/Too many/);
+    // Admit into a full room: the host still connects and refuses before the handshake.
+    expect(endText({ kind: 'authRejected', reason: 'Full' })).toBe('The room is full.');
+    expect(endText({ kind: 'roomFull' })).toBe('The room is full.');
     expect(endText({ kind: 'hostNotVerified' })).toMatch(/could not be verified/);
     expect(endText({ kind: 'noSuchRoom' })).toMatch(/no room/);
     expect(endText({ kind: 'error', message: 'x' })).toBe('x');

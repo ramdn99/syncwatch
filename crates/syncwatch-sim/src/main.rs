@@ -43,10 +43,14 @@ struct Args {
 
 fn main() {
     let a = Args::parse();
+    // Host + members + the late joiner never exceed the largest room (16).
     let members = a.members.clamp(3, limits::MAX_MEMBERS - 2);
     let mut host = NodeConfig::named("Host");
     host.file = Some(World::sample_identity());
     let mut w = World::new(a.seed, host);
+    // The largest member limit, so every simulated member fits (the default is 12).
+    let h0 = w.host_idx();
+    w.ui(h0, UiAction::SetMaxMembers(limits::MAX_MEMBERS as u8));
 
     let mut idx = Vec::new();
     for i in 0..members {
@@ -192,6 +196,24 @@ fn main() {
     }
     println!();
     println!("traffic: {:?}", w.traffic);
+    let hn = &w.nodes[w.host_idx()];
+    let sim_s = w.now as f64 / 1e6;
+    println!(
+        "host load: upload {:.1} KB/s room data without file transfers ({:.1} MB of external files on top), \
+         {} messages ({:.1}/s; transport overhead not included), \
+         state-machine CPU {:.1} ms total = {:.3}% of one core over {:.0} s",
+        (hn.tx_bytes - hn.tx_file_bytes) as f64 / 1e3 / sim_s,
+        hn.tx_file_bytes as f64 / 1e6,
+        hn.tx_msgs,
+        hn.tx_msgs as f64 / sim_s,
+        hn.cpu_ns as f64 / 1e6,
+        hn.cpu_ns as f64 / 1e9 / sim_s * 100.0,
+        sim_s
+    );
+    println!(
+        "room size at the end: {} (host included)",
+        w.nodes.iter().filter(|n| n.connected).count()
+    );
     println!(
         "worst steady-state divergence: {worst_steady:.1} ms (limit {:.0} ms)",
         a.max_divergence_ms
