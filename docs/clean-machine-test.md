@@ -11,7 +11,8 @@ so your own SyncWatch data (`%LOCALAPPDATA%\SyncWatch`, your relay setup) is nev
   test and what you copy out.
 - **The sandbox user is an administrator** (`WDAGUtilityAccount`). The installer asks for no
   administrator rights, and the automated test checks that it writes nothing outside the
-  user profile. A real standard-user account is still untested.
+  user profile. Since 2026-12-14 the test also creates a temporary standard user that installs
+  and uninstalls silently (step 1b); a real interactive standard-user account is still untested.
 - **One sandbox at a time.** Windows runs only one. Two-person tests (invites, rooms) need
   your normal PC as the other side: run your development build there (it uses
   `SyncWatch-dev-*` folders in debug builds), or a second PC.
@@ -68,17 +69,23 @@ does not accept relative ones). Edit them if your repository is elsewhere.
 
 1. Double-click `scripts\sandbox-auto.wsb`. Don't touch the sandbox window while it runs.
 2. The sandbox runs `auto-test.ps1` at logon:
-   1. Installs 0.0.1 silently.
+   1. Installs 0.0.1 silently, and records the install time and the MSI size.
    2. Checks the files, the per-user registration, and that nothing went to Program Files.
-   3. Starts the local update server and opens SyncWatch 0.0.1 with the test update source.
-   4. The app checks for the update, downloads it, verifies the signature and hash, and
+      Checks that the WebView2 bootstrapper did NOT run (the install log skips
+      `InvokeBootstrapper` because its condition is false) and that the WebView2 version is
+      unchanged.
+   3. (1b) A temporary standard (non-admin) user installs and uninstalls the same MSI silently.
+      With `/qn` nobody can answer UAC, so exit 0 shows that no elevation is needed.
+   4. Starts the local update server and opens SyncWatch 0.0.1 with the test update source.
+   5. The app checks for the update, downloads it, verifies the signature and hash, and
       installs it like **Update now** and **Restart to update**.
-   5. Waits for 0.0.2 to be registered and running.
-   6. Uninstalls **without** `REMOVEUSERDATA`: the program goes; the data folder and the
+   6. Waits for 0.0.2 to be registered and running, with exactly one SyncWatch product and
+      exactly one SyncWatch entry in the Apps list.
+   7. Uninstalls **without** `REMOVEUSERDATA`: the program goes; the data folder and the
       Credential Manager entries stay.
-   7. Reinstalls 0.0.2 and starts it with the bundled Vulkan loader forced. The kept identity is
+   8. Reinstalls 0.0.2 and starts it with the bundled Vulkan loader forced. The kept identity is
       used again.
-   8. Uninstalls **with** `REMOVEUSERDATA=1`. Checks that the program, the data folder and the
+   9. Uninstalls **with** `REMOVEUSERDATA=1`. Checks that the program, the data folder and the
       Credential Manager entries are gone, and that the cleanup ran as the signed-in user (it
       writes `SyncWatch-cleanup.log` in the user's temp folder).
 
@@ -94,6 +101,14 @@ does not accept relative ones). Edit them if your repository is elsewhere.
 
 The real GitHub path (a published release updating to the next one) is step (e) of the
 release guide, after the first two real releases.
+
+### Results (2026-12-14): all passed
+
+`dist\sandbox-results\auto-20261214-090419\`, test MSIs 0.0.1 and 0.0.2 built from 1a11059
+(WebView2 bootstrapper, 58.9 MB each): every check passed, including the four new ones
+(install time 124 s, of which 121 s is the software restriction policy check; bootstrapper not
+run, WebView2 158.0.4370.61 unchanged; standard user install and uninstall with exit 0; one
+Apps entry after the update) and the room step (35 checks).
 
 ### Results (2026-11-20)
 
@@ -141,9 +156,9 @@ release guide, after the first two real releases.
 **Why an update takes about 2 minutes here.** Every install of the unsigned 337 MB MSI spends
 about 123 s in Windows Installer's "software restriction policy" check before the package even
 opens. That includes the fresh install, the reinstall and the in-app upgrade. The upgrade
-itself then takes about 1 s. The time on a normal PC is not measured. Code signing or a
-smaller MSI (the WebView2 bootstrapper instead of the offline installer, ADR 0015) are the
-ways to shorten it; the bootstrapper is used since 2026-12-14 (58.8 MiB MSI). What the user sees on screen during that wait has not been checked.
+itself then takes about 1 s. The time on a normal PC is not measured. The size does not
+matter: with the 58.9 MB MSI (WebView2 bootstrapper, ADR 0015) the check still took 121 s
+(run of 2026-12-14). Code signing is the likely way to shorten it (unproven). What the user sees on screen during that wait has not been checked.
 **Measured by the maintainer (2026-11-20):**
 - the release MSI took about 5 minutes to install in the Sandbox;
 - the same MSI took a few seconds on the real PC.

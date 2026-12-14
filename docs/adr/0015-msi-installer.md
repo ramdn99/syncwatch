@@ -44,8 +44,11 @@ account; Windows Sandbox runs as an administrator (`docs/clean-machine-test.md`)
   it then downloads and installs the runtime, so that case needs internet.
 - **Why:** Windows 11 always has WebView2, and Windows 10 gets it through Windows Update, so
   the offline installer almost never ran but made up 83% of the package: 295 MB of a 338.9 MiB
-  MSI by 2026-12-14 (205 MB of 262 MB at first; Microsoft's installer keeps growing). Every
-  install in Windows Sandbox also spent about 2 minutes checking those bytes.
+  MSI by 2026-12-14 (205 MB of 262 MB at first; Microsoft's installer keeps growing).
+- **Not faster to install in the Sandbox:** the about 2-minute wait there is Windows
+  Installer's software restriction policy check of the UNSIGNED package, and it does not
+  depend on size: 121 s with this 58.9 MB test MSI, 123 s with the 338 MB one (Sandbox run
+  2026-12-14, `install-0.0.1.log`). Code signing is the likely fix (unproven).
 - **Size:** the MSI is now 58.8 MiB (61,657,088 bytes, 0.1.0 at 81ba122 plus this change); the
   rest is libmpv (116 MB uncompressed) and syncwatch.exe (24 MB).
 - **Cost:** a Windows 10 PC without WebView2 and without internet cannot finish the install.

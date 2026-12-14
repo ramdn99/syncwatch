@@ -63,6 +63,14 @@ function Get-ProductSids {
     }
     $sids
 }
+# "SyncWatch" entries in the Apps list (the Uninstall keys: per-user, 64-bit and 32-bit machine).
+function Get-AppEntries {
+    $n = 0
+    foreach ($k in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall') {
+        $n += @(Get-ChildItem $k -ErrorAction SilentlyContinue | Where-Object { (Get-ItemProperty $_.PSPath).DisplayName -eq 'SyncWatch' }).Count
+    }
+    $n
+}
 function Get-Creds { @((cmdkey /list) | Where-Object { $_ -match $credPattern } | ForEach-Object { $_.Trim() }) }
 function Get-AppProcs { @(Get-Process syncwatch -ErrorAction SilentlyContinue) }
 
@@ -113,8 +121,17 @@ Dump 'before install'
 # 1. install 0.0.1 ---------------------------------------------------------------------------
 Log ''
 Log '--- 1. install 0.0.1'
+$msiSize = (Get-Item "$src\SyncWatch-0.0.1-x64.msi").Length
+$tI = Get-Date
 $code = Run-Msi @('/i', "`"$src\SyncWatch-0.0.1-x64.msi`"", '/qn') 'install-0.0.1.log'
+Log ("INFO  install 0.0.1 took {0:N0} s; MSI size {1:N1} MB ({2} bytes)" -f ((Get-Date) - $tI).TotalSeconds, ($msiSize / 1MB), $msiSize)
 Check ($code -eq 0) "install 0.0.1 silently (exit $code)"
+# WebView2 (ADR 0015): the MSI embeds only the bootstrapper, which must NOT run when a runtime
+# is registered: nothing is downloaded and the runtime is the one Windows already had.
+$il = Get-Content "$out\install-0.0.1.log" -Encoding Unicode -ErrorAction SilentlyContinue
+Check (@($il | Where-Object { $_ -match 'Skipping action: InvokeBootstrapper \(condition is false\)' }).Count -ge 1 -and @($il | Where-Object { $_ -match 'Action start .*InvokeBootstrapper' }).Count -eq 0) 'WebView2 found: the bootstrapper did not run (nothing downloaded)'
+$wv2 = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue
+Check ($wv -and $wv2 -and $wv.pv -eq $wv2.pv) "the WebView2 runtime is unchanged by the install ($(if ($wv2) { $wv2.pv } else { 'none' }))"
 Dump 'after install 0.0.1'
 foreach ($f in 'syncwatch.exe', 'libmpv-2.dll', 'vulkan\vulkan-1.dll', 'default-config.toml', 'licenses\SyncWatch-GPL-3.0.txt') {
     Check (Test-Path (Join-Path $install $f)) "installed file $f"
@@ -132,6 +149,33 @@ $psids = @(Get-ProductSids)
 Check ($psids.Count -eq 1 -and $psids[0] -eq $mySid) "the product is registered for this user's SID only ($($psids -join ', '))"
 Check ((Get-Info $p1 'InstallLocation').TrimEnd('\') -eq $install) 'install location is %LOCALAPPDATA%\Programs\SyncWatch'
 Check (-not (Test-Path "$env:ProgramFiles\SyncWatch") -and -not (Test-Path "${env:ProgramFiles(x86)}\SyncWatch")) 'nothing in Program Files'
+
+# 1b. a STANDARD user installs silently: no UAC prompt -------------------------------------------
+# The sandbox account is an administrator, so step 1 cannot show that no elevation is needed. A
+# temporary standard user runs the same silent install: with /qn, UAC cannot be answered, so a
+# package that needed elevation fails (1625/1603) instead of prompting. Exit 0 = no prompt.
+Log ''
+Log '--- 1b. silent install and uninstall as a standard (non-admin) user'
+$su = 'swstd'
+$pw = 'Sw-' + [guid]::NewGuid().ToString('N').Substring(0, 16) + '!a1'
+net user $su $pw /add /y *> $null
+$isAdmin = @(net localgroup Administrators | Where-Object { $_ -eq $su }).Count -gt 0
+Check ((Get-LocalUser $su -ErrorAction SilentlyContinue) -and -not $isAdmin) "a temporary standard user exists and is not an administrator"
+$cred = New-Object System.Management.Automation.PSCredential ("$env:COMPUTERNAME\$su", (ConvertTo-SecureString $pw -AsPlainText -Force))
+$stdLog = Join-Path $out 'install-0.0.1-standard-user.log'
+try {
+    $sp = Start-Process $msiexec -ArgumentList @('/i', "`"$src\SyncWatch-0.0.1-x64.msi`"", '/qn', '/l*v', "`"$stdLog`"") -Credential $cred -LoadUserProfile -WorkingDirectory $env:SystemRoot -Wait -PassThru -ErrorAction Stop
+    Check ($sp.ExitCode -eq 0) "standard user: silent install without elevation (exit $($sp.ExitCode); 1625/1603 would mean it needs admin)"
+    $sl = Get-Content $stdLog -Encoding Unicode -ErrorAction SilentlyContinue
+    Check (@($sl | Where-Object { $_ -match 'Property\([SC]\): MSIINSTALLPERUSER = 1' }).Count -ge 1) 'standard user: the install ran per-user (MSIINSTALLPERUSER = 1 in its log)'
+    $sx = Start-Process $msiexec -ArgumentList @('/x', "`"$src\SyncWatch-0.0.1-x64.msi`"", '/qn', '/l*v', "`"$out\uninstall-standard-user.log`"") -Credential $cred -LoadUserProfile -WorkingDirectory $env:SystemRoot -Wait -PassThru -ErrorAction Stop
+    Check ($sx.ExitCode -eq 0) "standard user: silent uninstall (exit $($sx.ExitCode))"
+} catch {
+    Check $false "standard user: could not run msiexec as $su ($($_.Exception.Message))"
+}
+Get-CimInstance Win32_Process -Filter "Name='syncwatch.exe'" -ErrorAction SilentlyContinue | Where-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwner).User -eq $su } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+net user $su /delete *> $null
+Check (@(Get-Products).Count -eq 1) "this user's 0.0.1 is unaffected by the standard user's install ($(@(Get-Products).Count) product)"
 
 # 2. update to 0.0.2 through the app ----------------------------------------------------------------
 Log ''
@@ -166,6 +210,7 @@ Dump 'after the update'
 Check ($null -ne $tMsi) ("Windows Installer reports 0.0.2 {0:N0} s after 0.0.1 quit" -f $(if ($tMsi) { ($tMsi - $tQuit).TotalSeconds } else { -1 }))
 $prods = @(Get-Products)
 Check ($prods.Count -eq 1) "exactly one SyncWatch product after the major upgrade (0.0.1 replaced; $($prods.Count) found)"
+Check ((Get-AppEntries) -eq 1) "exactly one SyncWatch entry in the Apps list after the update ($(Get-AppEntries))"
 Check ($null -ne $new) ("SyncWatch started again after the update (relaunch {0:N0} s after 0.0.1 quit)" -f ($tNew - $tQuit).TotalSeconds)
 if ($new) {
     $w = Get-CimInstance Win32_Process -Filter "ProcessId=$($new.Id)"
