@@ -265,9 +265,12 @@ long. Playback keeps going on everyone's computer in the meantime.
   room moved to <name>". To watch again, they ask the new host for an invite. They join as a
   member, and get their host badge back if they were a co-host. A main host who handed over or
   was replaced stays a co-host under the new main host.
-- **If you are the only member left** when the host crashes, nobody takes over. You see "The
-  connection to the host was lost", your seat is kept, and the host can re-invite you when
-  they are back.
+- **If you are the only member left** when the host crashes, you take over the same way, after
+  the same wait. You keep the room, its settings and the chat, and you are the main host of a
+  room of one: invite people again from there. If the old host comes back, they see "The room
+  moved to <your name>" and need an invite from you. If it was really your own connection
+  that dropped, the old host's room goes on without you, and you are host of your own copy.
+  Leave it and ask the host for a re-invite.
 
 ## Watching a torrent together
 

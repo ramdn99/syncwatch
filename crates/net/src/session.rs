@@ -503,6 +503,8 @@ pub struct RoomSession {
     /// New host: the takeover and its answers.
     takeover: Option<TakeoverState>,
     takeover_crash: bool,
+    /// The crash takeover in progress is by a member that was alone with the host.
+    takeover_alone: bool,
     became_host_done: bool,
     /// Member: a failed standby link to this successor is tried again after this.
     standby_retry: BTreeMap<MemberId, i64>,
@@ -704,6 +706,7 @@ impl RoomSession {
             host_leaving_to: None,
             takeover: None,
             takeover_crash: false,
+            takeover_alone: false,
             became_host_done: false,
             standby_retry: BTreeMap::new(),
             relay_budget: BTreeMap::new(),

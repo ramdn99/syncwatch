@@ -127,17 +127,24 @@ Two bugs that only the real windows showed, both fixed with tests:
 - A co-host's top-level `locked` flag (the "Locked" label) did not follow the room. It now
   comes from the co-host's settings view.
 
-### A successor alone does not take over (by design)
+### A member alone with the host takes over (revised 2026-12-14)
 
-A successor takes over only when it can reach at least one other member on a standby link.
-With nobody else reachable, its own connection is the likely problem, and a room of one is no
-room. So in an invite room where only the host and one member are left, a host crash ends the
-room for that member with "connection lost" (seat kept, the host can re-invite). The torrent
-succession lab (`torrent-lab.ps1 -Scenario torrentsucc`) has exactly that shape: C leaves
-before the crash. It passes with the dev signaling server (ADR 0007). Over invites, B
-correctly does not take over. A torrent room in an invite room that survives a crash with two
-remaining members is therefore **not proven in real windows**. Takeover itself does not depend
-on the media, and the local-file runs above prove it.
+The first version required a successor to reach at least one other member on a standby link,
+so a member alone with the host never took over. The maintainer removed that rule:
+- **Two people:** when the host crashes, is killed or loses its connection, the member takes
+  over like any successor, after the same grace period. It keeps the room, its rules and the
+  chat history, as the main host of a room of one.
+- **Old host comes back:** split-brain rules apply. A lone new host fences it like any other
+  (`TakeoverState.alone`), even though no member accepted its takeover.
+- **Three or more people:** a successor still needs one working standby link. With nobody
+  reachable, its own network is the likely problem, and the members would refuse it anyway.
+- **Cost:** a member whose own link dropped cannot tell that from a lost host. It then keeps a
+  copy of the room while the old host's room goes on without it. Nothing merges; it leaves and
+  asks for a re-invite.
+
+Tests: `a_member_alone_with_a_crashed_host_keeps_the_room` (sync-core),
+`two_people_the_member_takes_over_when_the_host_is_killed` and
+`two_people_an_old_host_back_after_a_cut_steps_down` (session).
 
 ### Simulator, 16 peers (`syncwatch-sim`)
 

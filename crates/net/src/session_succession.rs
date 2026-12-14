@@ -48,6 +48,9 @@ pub(super) struct TakeoverState {
     pub refused: u32,
     /// Made by a crash takeover (not a hand-over): undone if only refusals come back.
     pub crash: bool,
+    /// Made by a member that was alone with the host: nobody can accept, and it still fences
+    /// the old host if that comes back.
+    pub alone: bool,
 }
 
 pub(super) fn to_wire(d: SignalData) -> StandbySignal {
@@ -579,8 +582,8 @@ impl RoomSession {
     }
 
     /// Whether the member waits for a takeover instead of ending when the host link is lost:
-    /// the host announced a hand-over, or there is a line and somebody to continue with
-    /// (a member alone with the host has nothing to take over).
+    /// the host announced a hand-over, or there is a line and either somebody else to continue
+    /// with or this member is in it (alone with the host, it keeps the room as its host).
     pub(super) fn awaiting_succession(&self) -> bool {
         if !self.succession_on() || self.peer.is_host() || !self.joined_once {
             return false;
@@ -595,7 +598,20 @@ impl RoomSession {
             .members
             .iter()
             .any(|i| !i.is_host && Some(i.id) != m.me && i.connected);
-        !m.line.is_empty() && others
+        !m.line.is_empty() && (others || self.alone_with_host())
+    }
+
+    /// Member: nobody but the host and us was in the room (as the host last told us), and we
+    /// are in the line. A host crash then leaves a room of one, which this member keeps.
+    pub(super) fn alone_with_host(&self) -> bool {
+        let Peer::Member(m) = &self.peer else {
+            return false;
+        };
+        let others = m
+            .members
+            .iter()
+            .any(|i| !i.is_host && Some(i.id) != m.me && i.connected);
+        !others && m.line.iter().any(|e| Some(e.id) == m.me)
     }
 
     /// Successor: standby links from members that are up (evidence that our own network works
@@ -645,13 +661,15 @@ impl RoomSession {
         let me = self.my_member_id();
         let grace = self.cfg.succession_grace_us.max(1_000_000);
         // A successor takes over in rank order (not while the host said it hands over to
-        // someone else), and only with at least one member reachable on a standby link: with
-        // none, our own connection is the likely problem, and a room of one is no room.
+        // someone else). With other members in the room it needs at least one of them reachable
+        // on a standby link: with none, our own connection is the likely problem. A member alone
+        // with the host takes over without one and keeps the room of one; if the old host comes
+        // back, fencing makes it step down.
         let my_rank = line.iter().position(|e| Some(e.id) == me);
         if let Some(rank) = my_rank
             && self.host_leaving_to.is_none()
             && now - since >= grace * (rank as i64 + 1)
-            && self.working_standby() > 0
+            && (self.working_standby() > 0 || self.alone_with_host())
         {
             tracing::info!(
                 rank,
@@ -701,8 +719,10 @@ impl RoomSession {
     pub(super) fn take_over(&mut self, clock: Clock, crash: bool, out: &mut Vec<Output>) {
         if crash {
             self.takeover_crash = true;
+            self.takeover_alone = self.alone_with_host();
             self.core(clock, Event::Ui(UiAction::TakeOverAsSuccessor), out);
             self.takeover_crash = false;
+            self.takeover_alone = false;
             if !self.peer.is_host() {
                 tracing::warn!("takeover: no room state to continue with");
             }
@@ -813,6 +833,7 @@ impl RoomSession {
             accepted: 0,
             refused: 0,
             crash,
+            alone: crash && self.takeover_alone,
         });
         self.transfer = None;
         self.set_phase(Phase::InRoom, out);
@@ -1007,8 +1028,8 @@ impl RoomSession {
             return;
         };
         // The new host fences only once at least one member came over (its own network may
-        // have been the problem).
-        if self.peer.is_host() && self.takeover.is_some_and(|t| t.accepted == 0) {
+        // have been the problem), or when it was alone with the old host (a room of one).
+        if self.peer.is_host() && self.takeover.is_some_and(|t| t.accepted == 0 && !t.alone) {
             return;
         }
         if term >= self.term {

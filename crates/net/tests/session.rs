@@ -1837,13 +1837,12 @@ fn a_dropped_member_rejoins_its_kept_seat_with_a_re_invite() {
         }),
     );
     w.settle();
-    assert_eq!(
-        w.nodes[m].ended,
-        Some(EndReason::ConnectionLost {
-            seat_keep_secs: 300
-        })
-    );
-    w.run_for(60 * 1_000_000);
+    // Alone with the host, the member cannot tell a lost host from its own lost link: it keeps
+    // a room of one after the grace period (2026-12-14 rule, ADR 0017), then leaves it.
+    w.run_for(9_000_000);
+    assert!(w.nodes[m].s.is_host() && w.nodes[m].ended.is_none());
+    w.act(m, Action::Leave);
+    w.run_for(51 * 1_000_000);
     // The seat is still kept after a minute (5 minutes with invites).
     assert!(w.members(h).iter().any(|i| i.id == seat && !i.connected));
     let (rid, rtext) = w.make_invite(h, Some(seat));
@@ -2897,4 +2896,65 @@ fn sixteen_people_a_cohost_takes_over_after_a_host_kill() {
         );
     }
     assert_eq!(w.members(co).iter().filter(|i| i.connected).count(), 15);
+}
+
+/// Two people (the lone-member case, 2026-12-14): the member takes over like any successor
+/// after the grace period and keeps the room, its state and the chat, as the main host of a
+/// room of one. It can invite again.
+#[test]
+fn two_people_the_member_takes_over_when_the_host_is_killed() {
+    let (mut w, h, ms) = invite_room(&["Ana"]);
+    let a = ms[0];
+    chat(&mut w, a, "before the kill");
+    chat(&mut w, h, "host says hi");
+    w.ui_action(h, UiAction::Lock(true));
+    w.run_for(1_000_000);
+    w.kill(h);
+    w.run_for(7_000_000);
+    assert!(!w.nodes[a].s.is_host(), "not before the grace period");
+    let took = until(&mut w, 5_000_000, |w| w.nodes[a].s.is_host()).expect("Ana took over");
+    assert!(
+        (7_000_000 + took) < 9_000_000,
+        "after {} us",
+        7_000_000 + took
+    );
+    assert!(w.nodes[a].ended.is_none());
+    assert_eq!(w.nodes[a].s.term(), 1);
+    let present: Vec<String> = w
+        .members(a)
+        .into_iter()
+        .filter(|i| i.connected)
+        .map(|i| i.display_name)
+        .collect();
+    assert_eq!(present, vec!["Ana"]);
+    let chats = w.chats(a);
+    assert!(
+        chats.contains(&"before the kill".to_owned()) && chats.contains(&"host says hi".to_owned())
+    );
+    // The room's state carries over (the lock), and the room goes on: Ana can invite.
+    w.ui_action(a, UiAction::Lock(false));
+    let ben = join_by_invite(&mut w, a, "Ben", 7);
+    w.run_for(2_000_000);
+    assert!(w.in_room(ben));
+    assert_eq!(host_name(&w, ben).as_deref(), Some("Ana"));
+    chat(&mut w, ben, "joined the room of one");
+    assert!(w.chats(a).contains(&"joined the room of one".to_owned()));
+}
+
+/// Two people, the host's network is cut: the member keeps the room; when the old host comes
+/// back it is fenced and steps down ("The room moved to Ana").
+#[test]
+fn two_people_an_old_host_back_after_a_cut_steps_down() {
+    let (mut w, h, ms) = invite_room(&["Ana"]);
+    let a = ms[0];
+    w.cut(h);
+    until(&mut w, 15_000_000, |w| w.nodes[a].s.is_host()).expect("Ana took over");
+    w.run_for(8_000_000);
+    w.heal(h);
+    until(&mut w, 10_000_000, |w| w.nodes[h].ended.is_some()).expect("the old host stepped down");
+    assert_eq!(
+        w.nodes[h].ended,
+        Some(EndReason::RoomMoved { host: "Ana".into() })
+    );
+    assert!(w.nodes[a].s.is_host() && w.nodes[a].ended.is_none());
 }
