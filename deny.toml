@@ -24,11 +24,6 @@ deny = [
 unmaintained = "workspace"
 yanked = "deny"
 ignore = [
-  # curve25519-dalek 4.1.3 (via ed25519-dalek and x25519-dalek): the AVX-512 backend bug. In 4.0-4.1.3
-  # that backend exists only in NIGHTLY builds (runtime selection); we build with a pinned stable
-  # toolchain (rust-toolchain.toml), so the serial/AVX2 backends run and are not affected. The fix
-  # is 5.1.0, a major bump the dalek 2.x crates do not take yet. Checked 2026-12-14.
-  { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend is nightly-only in 4.1.3; we build on stable" },
   # ringbuf 0.4.8 via librqbit-utp 0.7.0 (the newest uTP crate; the fix is ringbuf 0.5.2, a
   # semver-incompatible bump only librqbit-utp can make). Not reachable for us: (1) librqbit-utp
   # stores only u8 in it (SharedRb<Heap<u8>>), and the bug needs an element Drop that panics;

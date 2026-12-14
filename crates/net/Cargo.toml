@@ -17,8 +17,8 @@ tokio-tungstenite = { version = "=0.30.0", default-features = false, features = 
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-platform-verifier = "0.7.1"
-spake2 = "=0.4.0"
-ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std", "zeroize"] }
+spake2 = { version = "=0.5.0-pre.0", features = ["getrandom"] }
+ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["zeroize"] }
 blake3.workspace = true
 getrandom = "0.4.3"
 postcard = { workspace = true }
