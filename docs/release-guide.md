@@ -53,16 +53,17 @@ Does everything except tagging, pushing and uploading. It asks for the key passw
 pwsh -NoProfile -File scripts/release.ps1 -Version 0.1.0 -UpdaterKey D:\keys\syncwatch-updater.key -DryRun
 ```
 
-It ends with "Would upload:" and the file list. The files are in `dist\release\0.1.0\`.
+It ends with "Would upload:" and the file list. The files are in `dist\release\0.1.0\`, with
+`release-notes.md`: the text of the GitHub release page, made from
+`docs/release-notes/0.1.0.md` with the MSI's SHA-256 put in place of `{{MSI_SHA256}}`.
 
 ## (c) The first real release, 0.1.0
 
-1. In `CHANGELOG.md`, replace `unreleased` in the `## 0.1.0 - unreleased` line with today's
-   date (for example `2026-11-20`), then commit and push:
+1. Check that `CHANGELOG.md` has the `## 0.1.0 - <date>` section (the short notes shown in the
+   update offer) and `docs/release-notes/0.1.0.md` exists (the release page). Both are
+   committed and pushed:
 
 ```
-git add CHANGELOG.md
-git commit -m "Changelog: 0.1.0"
 git push
 ```
 
@@ -91,6 +92,10 @@ Add a section at the top of `CHANGELOG.md` (under the intro):
 
 - What changed, in plain words.
 ```
+
+Copy `docs/release-notes/0.1.0.md` to `docs/release-notes/0.1.1.md` and update it: what changed,
+the known limitations, and the version in the file names. Keep the one `{{MSI_SHA256}}` line:
+the release script fills it in.
 
 Then:
 

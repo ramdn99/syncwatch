@@ -9,7 +9,8 @@
     2.  Repository: on main, clean working tree (CLAUDE.md, local notes, is ignored), in step
         with origin/main, and the tag vX.Y.Z and the release do not exist yet.
     3.  Version: the same X.Y.Z in Cargo.toml, apps/desktop/package.json and tauri.conf.json,
-        and a "## X.Y.Z" section in CHANGELOG.md (used as the release notes).
+        a "## X.Y.Z" section in CHANGELOG.md (the notes in the update offer), and
+        docs/release-notes/X.Y.Z.md (the GitHub release page) with one {{MSI_SHA256}}.
     4.  Updater key: the private key file exists; its .pub file next to it matches
         apps/desktop/src-tauri/updater-pubkey.txt (the key the app trusts).
     5.  Public-repo safety: the full-history secret scan (gitleaks + your real Metered values,
@@ -18,7 +19,7 @@
     7.  scripts/build-release.ps1 with the updater key: MSI, its signature, portable zip,
         SHA256SUMS, and scripts/verify-package.ps1.
     8.  latest.json (version, notes, date, MSI URL, SHA-256, signature) and its signature;
-        SHA256SUMS again with every file.
+        SHA256SUMS again with every file; release-notes.md with the MSI's SHA-256 filled in.
     9.  Tag vX.Y.Z (annotated), push the tag, create the GitHub release with the notes and
         upload: the MSI, its .sig, latest.json, latest.json.sig and SHA256SUMS. The portable zip
         is NOT attached (add -AttachPortable to attach it).
@@ -97,6 +98,13 @@ $m = [regex]::Match($log, "(?ms)^## $([regex]::Escape($Version))\b[^\n]*\n(.*?)(
 if (-not $m.Success -or -not $m.Groups[1].Value.Trim()) { Stop-Release "CHANGELOG.md has no '## $Version' section with text" }
 $notes = $m.Groups[1].Value.Trim()
 Ok "changelog section found ($($notes.Length) characters)"
+$shaToken = '{{MSI_SHA256}}'
+$pageFile = Join-Path $root "docs\release-notes\$Version.md"
+if (-not (Test-Path $pageFile)) { Stop-Release "docs/release-notes/$Version.md is missing (the text of the GitHub release page)" }
+$page = Get-Content $pageFile -Raw
+$tokens = ([regex]::Matches($page, [regex]::Escape($shaToken))).Count
+if ($tokens -ne 1) { Stop-Release "docs/release-notes/$Version.md must contain $shaToken exactly once (found $tokens)" }
+Ok "release page text found (docs/release-notes/$Version.md)"
 
 # 4. updater key -----------------------------------------------------------------------------
 Step 'Updater key'
@@ -179,6 +187,12 @@ try {
     }
     $sums | Set-Content -Encoding ascii (Join-Path $out 'SHA256SUMS')
     Ok 'latest.json and latest.json.sig written; SHA256SUMS updated'
+    $msiSha = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLowerInvariant()
+    $notesFile = Join-Path $out 'release-notes.md'
+    $filled = $page.Replace($shaToken, $msiSha)
+    if ($filled.Contains('{{') -or -not $filled.Contains($msiSha)) { Stop-Release 'release-notes.md: the SHA-256 was not filled in' }
+    [IO.File]::WriteAllText($notesFile, $filled)
+    Ok "release-notes.md written with the MSI's SHA-256 ($msiSha)"
     $assets = @($msi, "$msi.sig", $latest, "$latest.sig", (Join-Path $out 'SHA256SUMS'))
     if ($AttachPortable) { $assets += (Join-Path $out "SyncWatch-Portable-$Version-x64.zip") }
 
@@ -188,6 +202,7 @@ try {
         $hashOk = $parsed.platforms.'windows-x86_64'.sha256 -eq (Get-FileHash $msi -Algorithm SHA256).Hash.ToLowerInvariant()
         if (-not $hashOk) { Stop-Release 'latest.json does not match the MSI' }
         Ok 'latest.json parses and matches the MSI'
+        Write-Host "Release page text: $notesFile"
         Write-Host 'Would upload:'
         $assets | ForEach-Object { '    {0,-40} {1,8:N1} MB' -f (Split-Path $_ -Leaf), ((Get-Item $_).Length / 1MB) }
         Write-Host "Would create tag $tag and the release https://github.com/$Repo/releases/tag/$tag"
@@ -199,9 +214,6 @@ try {
     git tag -a $tag -m "SyncWatch $Version"
     git push origin $tag
     if ($LASTEXITCODE) { Stop-Release 'pushing the tag failed (the local tag stays; see the release guide to retry)' }
-    $notesFile = Join-Path $out 'release-notes.md'
-    $body = "$notes`n`n**Install:** download ``$msiName`` below and run it. Windows may show SmartScreen (the installer is not code-signed): click **More info**, then **Run anyway**. SHA-256 checksums are in ``SHA256SUMS``."
-    [IO.File]::WriteAllText($notesFile, $body)
     gh release create $tag @assets --repo $Repo --title "SyncWatch $Version" --notes-file $notesFile --verify-tag
     if ($LASTEXITCODE) { Stop-Release 'creating the release failed (the tag is pushed; see the release guide)' }
     Ok 'release created'
