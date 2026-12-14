@@ -30,11 +30,15 @@ use serde::{Deserialize, Serialize};
 /// 4 (Milestone 9): "wait for everyone" moves with the host role (HostHandover, SuccessionState).
 /// 5 (Milestone 9): the member limit (2 to 16), the succession term in every envelope, standby
 /// links to the successors and co-hosts (ADR 0016).
-pub const PROTOCOL_VERSION: u16 = 5;
+pub const PROTOCOL_VERSION: u16 = 6;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Envelope {
     pub version: u16,
+    /// The succession term (fencing token, ADR 0016) of the room as the sender knows it: 0 for
+    /// the room's first host, one more for every takeover. A host that sees a newer term is
+    /// stale and steps down; a member answers an older host term with [`Message::Fenced`].
+    pub term: u64,
     pub message: Message,
 }
 
@@ -50,11 +54,17 @@ pub enum ProtocolError {
     Limit(&'static str),
 }
 
-/// Encodes a message into a frame.
+/// Encodes a message into a frame (term 0).
 pub fn encode(message: &Message) -> Result<Vec<u8>, ProtocolError> {
+    encode_term(0, message)
+}
+
+/// Encodes a message into a frame carrying the sender's succession term.
+pub fn encode_term(term: u64, message: &Message) -> Result<Vec<u8>, ProtocolError> {
     message.validate()?;
     let env = Envelope {
         version: PROTOCOL_VERSION,
+        term,
         message: message.clone(),
     };
     let bytes = postcard::to_allocvec(&env).map_err(|_| ProtocolError::Malformed)?;
@@ -66,13 +76,21 @@ pub fn encode(message: &Message) -> Result<Vec<u8>, ProtocolError> {
 
 /// Decodes and validates a frame received from the network (untrusted input).
 pub fn decode(frame: &[u8]) -> Result<Message, ProtocolError> {
+    decode_term(frame).map(|(_, m)| m)
+}
+
+/// Decodes and validates a frame, with the sender's succession term. The version is read on
+/// its own first, so a frame of another version is reported as such (whatever its layout).
+pub fn decode_term(frame: &[u8]) -> Result<(u64, Message), ProtocolError> {
     if frame.len() > limits::MAX_FRAME_BYTES {
         return Err(ProtocolError::FrameTooLarge(frame.len()));
     }
-    let env: Envelope = postcard::from_bytes(frame).map_err(|_| ProtocolError::Malformed)?;
-    if env.version != PROTOCOL_VERSION {
-        return Err(ProtocolError::Version(env.version));
+    let (version, _) =
+        postcard::take_from_bytes::<u16>(frame).map_err(|_| ProtocolError::Malformed)?;
+    if version != PROTOCOL_VERSION {
+        return Err(ProtocolError::Version(version));
     }
+    let env: Envelope = postcard::from_bytes(frame).map_err(|_| ProtocolError::Malformed)?;
     env.message.validate()?;
-    Ok(env.message)
+    Ok((env.term, env.message))
 }

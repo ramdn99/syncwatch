@@ -20,13 +20,35 @@ fn roundtrip_and_version_check() {
     // Same message with another protocol version is rejected.
     let env = Envelope {
         version: PROTOCOL_VERSION + 1,
-        message: msg,
+        term: 0,
+        message: msg.clone(),
     };
     let other = postcard::to_allocvec(&env).unwrap();
     assert_eq!(
         decode(&other),
         Err(ProtocolError::Version(PROTOCOL_VERSION + 1))
     );
+
+    // A frame of the previous layout (protocol 4: no term) is still reported as a version
+    // difference, not as a malformed frame: both sides then show the clear version message.
+    #[derive(serde::Serialize)]
+    struct OldEnvelope {
+        version: u16,
+        message: Message,
+    }
+    let old = postcard::to_allocvec(&OldEnvelope {
+        version: PROTOCOL_VERSION - 1,
+        message: msg.clone(),
+    })
+    .unwrap();
+    assert_eq!(
+        decode(&old),
+        Err(ProtocolError::Version(PROTOCOL_VERSION - 1))
+    );
+
+    // The succession term travels with every frame.
+    let framed = encode_term(7, &msg).unwrap();
+    assert_eq!(decode_term(&framed).unwrap(), (7, msg));
 }
 
 #[test]
@@ -47,6 +69,7 @@ fn field_limits_are_enforced_on_decode() {
     // Bypass encode() validation to make sure decode() validates too.
     let env = Envelope {
         version: PROTOCOL_VERSION,
+        term: 0,
         message: long_chat,
     };
     let frame = postcard::to_allocvec(&env).unwrap();

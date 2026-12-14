@@ -5,12 +5,12 @@
 //! itself, applies. Track control and moderation are host-only; anything a member sends that
 //! only a host may send is rejected and logged as a protocol violation.
 
-use crate::chat::{ChatEngine, Submit, sanitize_name};
+use crate::chat::{CHAT_FRAME_BUDGET, ChatEngine, Submit, fit_chat, sanitize_name};
 use crate::gate::{Gate, Pending};
 use crate::local::Local;
 use crate::timing::*;
 use crate::types::*;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use syncwatch_protocol::limits::*;
 use syncwatch_protocol::*;
 
@@ -74,8 +74,11 @@ pub struct HostMachine {
     last_members: Vec<MemberInfo>,
     local_mutes: HashSet<MemberId>,
     handover: Option<HostHandover>,
-    /// The succession state last sent, and to whom (sent again only when either changes).
-    successor_sent: Option<(MemberId, SuccessionState)>,
+    /// The succession state last sent to each standby successor (sent again on change).
+    successors_sent: BTreeMap<MemberId, SuccessionState>,
+    /// The line of succession last announced, and the members that have it.
+    line_sent: Option<Vec<LineEntry>>,
+    line_to: BTreeSet<MemberId>,
     closed: bool,
     /// The Host-controls settings last shown to the UI (sent again only when they change).
     settings_shown: Option<HostSettings>,
@@ -114,7 +117,9 @@ impl HostMachine {
             last_members: Vec::new(),
             local_mutes: HashSet::new(),
             handover: None,
-            successor_sent: None,
+            successors_sent: BTreeMap::new(),
+            line_sent: None,
+            line_to: BTreeSet::new(),
             closed: false,
             settings_shown: None,
         }
@@ -180,7 +185,9 @@ impl HostMachine {
             last_members: Vec::new(),
             local_mutes: HashSet::new(),
             handover: None,
-            successor_sent: None,
+            successors_sent: BTreeMap::new(),
+            line_sent: None,
+            line_to: BTreeSet::new(),
             closed: false,
             settings_shown: None,
         };
@@ -362,13 +369,55 @@ impl HostMachine {
         out.into_vec()
     }
 
-    /// The designated successor: the lowest connected member id (the same rank-0 rule the
-    /// members use to decide who claims the room after a host crash).
+    /// The designated successor: the first in the line of succession.
     pub fn designated_successor(&self) -> Option<MemberId> {
+        self.succession_line().first().map(|e| e.id)
+    }
+
+    /// The line of succession (ADR 0016): the connected members in the order they would take
+    /// over. Longest present first (member ids grow with each new person, and a member that
+    /// reconnects keeps its seat and so its place).
+    pub fn succession_line(&self) -> Vec<LineEntry> {
         self.members
             .iter()
-            .find(|(id, e)| e.connected && **id != self.me)
-            .map(|(id, _)| *id)
+            .filter(|(id, e)| e.connected && **id != self.me)
+            .map(|(id, e)| LineEntry {
+                id: *id,
+                identity: e.identity,
+                display_name: e.name.clone(),
+            })
+            .collect()
+    }
+
+    /// The successors that keep standby links: the first two while the room has at most
+    /// `STANDBY_TWO_UP_TO` members besides the host, otherwise only the first (each one
+    /// costs every member one more idle connection; ADR 0016 has the numbers).
+    pub fn standby_successors(&self) -> Vec<LineEntry> {
+        let mut line = self.succession_line();
+        let k = if line.len() <= STANDBY_TWO_UP_TO {
+            2
+        } else {
+            1
+        };
+        line.truncate(k);
+        line
+    }
+
+    /// A member's display name (seat kept or connected).
+    pub fn member_name(&self, m: MemberId) -> Option<String> {
+        self.members.get(&m).map(|e| e.name.clone())
+    }
+
+    /// This host's display name.
+    pub fn cfg_name(&self) -> String {
+        self.cfg.display_name.clone()
+    }
+
+    /// A host made by a takeover uses this machine's own settings (seat keep time, ready-gate
+    /// timeout, external-file ceilings), not the defaults.
+    pub fn configure(&mut self, f: impl FnOnce(&mut HostConfig)) {
+        f(&mut self.cfg);
+        self.gate.timeout_us = self.cfg.gate_timeout_us;
     }
 
     /// What the successor needs to keep the room's rules after a host crash.
@@ -431,26 +480,45 @@ impl HostMachine {
         }
     }
 
-    /// Keeps the designated successor up to date: the state goes out on every change and to
-    /// every new successor.
+    /// Keeps the line of succession known to everyone (sent on change, and to every member
+    /// that joins or comes back) and the standby successors up to date with the room rules
+    /// (sent on every change and to every new successor). ADR 0016.
     fn update_successor(&mut self, out: &mut Out) {
-        let Some(to) = self.designated_successor() else {
-            self.successor_sent = None;
-            return;
-        };
-        let st = self.succession_state();
-        if self
-            .successor_sent
-            .as_ref()
-            .is_some_and(|(t, s)| *t == to && *s == st)
-        {
-            return;
+        let next = self.standby_successors();
+        let connected: BTreeSet<MemberId> = self
+            .members
+            .iter()
+            .filter(|(id, e)| e.connected && **id != self.me)
+            .map(|(id, _)| *id)
+            .collect();
+        if self.line_sent.as_ref() != Some(&next) {
+            self.broadcast_cmd(Command::Line(next.clone()), out);
+            out.ui(UiEvent::Line(next.clone()));
+            self.line_sent = Some(next.clone());
+            self.line_to = connected.clone();
+        } else {
+            for m in &connected {
+                if self.line_to.insert(*m) {
+                    out.push(Effect::SendTo(
+                        *m,
+                        Message::Command(Command::Line(next.clone())),
+                    ));
+                }
+            }
         }
-        out.push(Effect::SendTo(
-            to,
-            Message::Command(Command::Succession(Box::new(st.clone()))),
-        ));
-        self.successor_sent = Some((to, st));
+        self.line_to.retain(|m| connected.contains(m));
+        let st = self.succession_state();
+        self.successors_sent
+            .retain(|id, _| next.iter().any(|e| e.id == *id));
+        for e in &next {
+            if self.successors_sent.get(&e.id) != Some(&st) {
+                out.push(Effect::SendTo(
+                    e.id,
+                    Message::Command(Command::Succession(Box::new(st.clone()))),
+                ));
+                self.successors_sent.insert(e.id, st.clone());
+            }
+        }
     }
 
     /// Offers the room torrent's metadata (chunked) to one member, or to everyone.
@@ -767,7 +835,7 @@ impl HostMachine {
             tracks: self.tracks.clone(),
             members: self.member_infos(),
             your_permissions: self.members.get(&id).map(|e| e.perms).unwrap_or_default(),
-            chat: self.chat.snapshot(),
+            chat: fit_chat(self.chat.snapshot(), CHAT_FRAME_BUDGET),
             chat_state: self.chat_state_for(id),
             max_members: self.max_members,
         };
@@ -906,6 +974,14 @@ impl HostMachine {
             | Message::ChatRejected { .. } => out.push(Effect::ProtocolViolation {
                 from: m,
                 what: "unexpected message from a member",
+            }),
+            // Handled by the room session (standby links); never reach the state machine.
+            Message::Standby { .. }
+            | Message::Takeover { .. }
+            | Message::TakeoverAnswer { .. }
+            | Message::Fenced { .. } => out.push(Effect::ProtocolViolation {
+                from: m,
+                what: "succession message outside the session",
             }),
         }
     }
@@ -1382,7 +1458,7 @@ impl HostMachine {
             members,
             identities,
             default_permissions: self.default_perms,
-            chat: self.chat.history(),
+            chat: fit_chat(self.chat.history(), CHAT_FRAME_BUDGET),
             chat_config: self.chat.config,
             muted: self.chat.muted(),
             chat_next_seq: self.chat.next_seq(),

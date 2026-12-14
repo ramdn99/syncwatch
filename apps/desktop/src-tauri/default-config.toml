@@ -17,6 +17,9 @@ gate_timeout_secs = 15      # how long the room waits for members, 5 to 120
 no_limit_default = false    # no size limit for added subtitle and audio files
 invite_ttl_mins = 10        # how long an invite stays valid, 1 to 1440
 seat_keep_mins = 5          # how long a dropped member's seat is kept, 1 to 60
+max_members = 12            # room size including the host: 2, 4, 8, 12 or 16
+succession_grace_secs = 8   # silence before the next host takes over, 4 to 60
+ask_before_close_hosting = true  # closing the window while hosting asks first
 
 # Updates
 check_updates = true        # check GitHub for a newer release when SyncWatch starts

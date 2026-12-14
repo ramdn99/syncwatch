@@ -17,6 +17,9 @@ describe('room helpers', () => {
     // Admit into a full room: the host still connects and refuses before the handshake.
     expect(endText({ kind: 'authRejected', reason: 'Full' })).toBe('The room is full.');
     expect(endText({ kind: 'roomFull' })).toBe('The room is full.');
+    // Succession (ADR 0016).
+    expect(endText({ kind: 'waitingForNewHost', host: 'Ana', seatKeepSecs: 300 })).toMatch(/Waiting for the new host to invite you.*5 minutes/);
+    expect(endText({ kind: 'roomMoved', host: 'Ana' })).toMatch(/^The room moved to Ana\./);
     expect(endText({ kind: 'hostNotVerified' })).toMatch(/could not be verified/);
     expect(endText({ kind: 'noSuchRoom' })).toMatch(/no room/);
     expect(endText({ kind: 'error', message: 'x' })).toBe('x');

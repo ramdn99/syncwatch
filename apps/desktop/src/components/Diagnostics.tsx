@@ -14,6 +14,7 @@ export function diagnosticsText(rs: RoomState, uiErrors: UiErrorEntry[]): string
     `signaling: ${rs.diag.signalingHost || '-'} (${rs.diag.signalingConnected ? 'connected' : 'not connected'}, reconnects ${rs.diag.signalingReconnects})`,
   );
   lines.push(`link to host: ${rs.isHost ? '-' : (rs.hostLink ?? '-')}`);
+  lines.push(`main host: ${rs.mainHost ?? '-'}; next host: ${rs.nextHost ?? '-'}; standby links: ${rs.diag.standbyReady ?? 0} of ${rs.diag.standbyKept ?? 0} ready`);
   for (const m of rs.members) {
     if (m.isYou) continue;
     lines.push(`member ${m.name}: ${m.connected ? (m.link ?? 'unknown') : 'dropped'}; media ${m.media}`);
@@ -69,6 +70,12 @@ export function DiagnosticsDialog({ rs, uiErrors, onClose }: { rs: RoomState; ui
                   <dd className="text-text">{rs.hostLink ?? '-'}</dd>
                 </>
               )}
+              <dt>Next host</dt>
+              <dd className="text-text">{rs.nextHost ?? '-'}</dd>
+              <dt>Standby links</dt>
+              <dd className="text-text" data-testid="diag-standby">
+                {rs.diag.standbyReady ?? 0} of {rs.diag.standbyKept ?? 0} ready
+              </dd>
             </dl>
             {rs.isHost && linkRows.length > 0 && (
               <table className="mt-2 w-full text-left">

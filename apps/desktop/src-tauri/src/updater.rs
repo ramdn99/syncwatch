@@ -575,7 +575,8 @@ pub fn update_install(app: AppHandle) -> Result<(), String> {
     cmd.spawn()
         .map_err(|e| format!("Could not start the installer: {e}"))?;
     tracing::info!(version = %offer.version, "starting the update installer; quitting");
-    app.exit(0);
+    // Hosting: the room goes to the next host first (ADR 0016).
+    crate::room::quit_after(app, true);
     Ok(())
 }
 

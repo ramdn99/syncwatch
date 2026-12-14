@@ -8,6 +8,7 @@ import { ConnectionSetup } from './screens/ConnectionSetup';
 import { Home } from './screens/Home';
 import { prefs, Settings, type Section } from './screens/Settings';
 import { UpdateNotice } from './components/UpdateNotice';
+import { HostCloseDialog } from './components/HostClose';
 import { updates } from './lib/updates';
 
 type View = 'home' | 'setup' | 'settings' | 'room';
@@ -99,56 +100,66 @@ export function App() {
   const refresh = () => void connection.status().then((s) => s && setStatus(s));
 
   if (!loaded) return <div className="h-full bg-bg" />;
-  switch (view) {
-    case 'setup':
-      return (
-        <ConnectionSetup
-          status={status}
-          onDone={() => {
-            refresh();
-            setView('home');
-          }}
-          onBack={() => setView('home')}
-        />
-      );
-    case 'settings':
-      return (
-        <Settings
-          key={settingsAt}
-          status={status}
-          initial={settingsAt}
-          onReplace={() => setView('setup')}
-          onBack={() => void room.state().then((s) => setView(s.active ? 'room' : 'home'))}
-        />
-      );
-    case 'room':
-      return <RoomView key={roomSession} onLeave={() => setView('home')} onOpenSettings={openSettings} />;
-    default:
-      return (
-        <>
-          <Home
+  // The hand-over question when the host closes the window (ADR 0016), over any screen.
+  return (
+    <>
+      {screen()}
+      <HostCloseDialog />
+    </>
+  );
+
+  function screen() {
+    switch (view) {
+      case 'setup':
+        return (
+          <ConnectionSetup
             status={status}
-            onSetup={() => setView('setup')}
-            onSettings={() => openSettings('Connection')}
-            onCreate={() => status.canConnect && setEntry('create')}
-            onJoin={() => status.canConnect && setEntry('join')}
+            onDone={() => {
+              refresh();
+              setView('home');
+            }}
+            onBack={() => setView('home')}
           />
-          <UpdateNotice skipVersion={skipVersion} onSkip={skip} />
-          {entry && (
-            <RoomEntryDialog
-              mode={entry}
-              onClose={() => setEntry(null)}
-              onConnectionSettings={() => {
-                setEntry(null);
-                openSettings('Connection');
-              }}
-              onEntered={() => {
-                setEntry(null);
-                setView('room');
-              }}
+        );
+      case 'settings':
+        return (
+          <Settings
+            key={settingsAt}
+            status={status}
+            initial={settingsAt}
+            onReplace={() => setView('setup')}
+            onBack={() => void room.state().then((s) => setView(s.active ? 'room' : 'home'))}
+          />
+        );
+      case 'room':
+        return <RoomView key={roomSession} onLeave={() => setView('home')} onOpenSettings={openSettings} />;
+      default:
+        return (
+          <>
+            <Home
+              status={status}
+              onSetup={() => setView('setup')}
+              onSettings={() => openSettings('Connection')}
+              onCreate={() => status.canConnect && setEntry('create')}
+              onJoin={() => status.canConnect && setEntry('join')}
             />
-          )}
-        </>
-      );
+            <UpdateNotice skipVersion={skipVersion} onSkip={skip} />
+            {entry && (
+              <RoomEntryDialog
+                mode={entry}
+                onClose={() => setEntry(null)}
+                onConnectionSettings={() => {
+                  setEntry(null);
+                  openSettings('Connection');
+                }}
+                onEntered={() => {
+                  setEntry(null);
+                  setView('room');
+                }}
+              />
+            )}
+          </>
+        );
+    }
   }
 }

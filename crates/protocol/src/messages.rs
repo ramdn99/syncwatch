@@ -349,6 +349,10 @@ pub enum Command {
     RoomClosed,
     /// To everyone: the room's member limit changed (protocol 5).
     MemberLimit(u8),
+    /// To everyone: the line of succession, first = takes over first (protocol 6, ADR 0016).
+    /// Only the successors that keep standby links are listed, with the identity every member
+    /// pins when it connects to them.
+    Line(Vec<LineEntry>),
     /// To the designated successor only (the lowest connected member id): what it needs to
     /// keep the room's rules if the host crashes. Sent again whenever it changes. ADR 0007.
     Succession(Box<SuccessionState>),
@@ -368,6 +372,47 @@ pub struct SuccessionState {
     pub wait_for_everyone: bool,
     /// The member limit (protocol 5; 0 = unknown, the default applies).
     pub max_members: u8,
+}
+
+/// One successor in the line (see [`Command::Line`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineEntry {
+    pub id: MemberId,
+    pub identity: Identity,
+    pub display_name: String,
+}
+
+/// A standby-link handshake step, relayed by the main host (ADR 0016). Mirrors the
+/// signaling `SignalData` in a form postcard can encode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StandbySignal {
+    Offer(String),
+    Answer(String),
+    Candidate {
+        candidate: String,
+        mid: Option<String>,
+        mline: Option<u16>,
+    },
+    End,
+}
+
+impl StandbySignal {
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        use crate::signaling::{MAX_CANDIDATE, MAX_SDP};
+        match self {
+            StandbySignal::Offer(s) | StandbySignal::Answer(s) => {
+                if s.is_empty() {
+                    return Err(ProtocolError::Limit("standby sdp"));
+                }
+                check_str(s, MAX_SDP, "standby sdp")
+            }
+            StandbySignal::Candidate { candidate, mid, .. } => {
+                check_str(candidate, MAX_CANDIDATE, "standby candidate")?;
+                check_str(mid.as_deref().unwrap_or(""), 64, "standby mid")
+            }
+            StandbySignal::End => Ok(()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -462,6 +507,37 @@ pub enum Message {
     TorrentMetaRequest {
         infohash: Infohash,
     },
+    // --- succession without a server (ADR 0016) ---
+    /// A standby-link handshake step relayed by the main host. Member -> host: `peer` is the
+    /// other end. Host -> member: `peer` is the sender (set by the host, never taken from the
+    /// sender), and only pairs in the line of succession are relayed.
+    Standby {
+        peer: MemberId,
+        signal: StandbySignal,
+    },
+    /// Successor -> member on an authenticated standby link: the main host is gone (or handed
+    /// over to us); the room continues with us under `term`.
+    Takeover {
+        term: u64,
+        /// The successor's signature over the room and `term` (see `Fenced`).
+        proof: Vec<u8>,
+    },
+    /// Member -> successor: accepted (the successor then welcomes us as usual) or refused
+    /// (our link to the main host is fine).
+    TakeoverAnswer {
+        term: u64,
+        accepted: bool,
+    },
+    /// To a host that is no longer the main host: the room continues under `term` with
+    /// `host`. The receiver steps down for good, but only for a valid `proof`: the new
+    /// host's signature over the room and `term`, from an identity the receiver itself
+    /// announced as a successor (a member cannot end the room by claiming it moved).
+    Fenced {
+        term: u64,
+        host: String,
+        identity: Identity,
+        proof: Vec<u8>,
+    },
 }
 
 /// Data-channel kind a message travels on.
@@ -503,10 +579,14 @@ pub enum MessageKind {
     FileWithheld,
     TorrentMeta,
     TorrentMetaRequest,
+    Standby,
+    Takeover,
+    TakeoverAnswer,
+    Fenced,
 }
 
 impl MessageKind {
-    pub const ALL: [MessageKind; 20] = [
+    pub const ALL: [MessageKind; 24] = [
         MessageKind::Hello,
         MessageKind::Welcome,
         MessageKind::Reject,
@@ -527,6 +607,10 @@ impl MessageKind {
         MessageKind::FileWithheld,
         MessageKind::TorrentMeta,
         MessageKind::TorrentMetaRequest,
+        MessageKind::Standby,
+        MessageKind::Takeover,
+        MessageKind::TakeoverAnswer,
+        MessageKind::Fenced,
     ];
 
     /// Whether this kind carries an opaque byte payload. Exhaustive on purpose: adding a message
@@ -554,7 +638,11 @@ impl MessageKind {
             | MessageKind::FileHave
             | MessageKind::FileCancel
             | MessageKind::FileWithheld
-            | MessageKind::TorrentMetaRequest => false,
+            | MessageKind::TorrentMetaRequest
+            | MessageKind::Standby
+            | MessageKind::Takeover
+            | MessageKind::TakeoverAnswer
+            | MessageKind::Fenced => false,
         }
     }
 }
@@ -603,6 +691,10 @@ impl Message {
             Message::FileWithheld { .. } => MessageKind::FileWithheld,
             Message::TorrentMeta { .. } => MessageKind::TorrentMeta,
             Message::TorrentMetaRequest { .. } => MessageKind::TorrentMetaRequest,
+            Message::Standby { .. } => MessageKind::Standby,
+            Message::Takeover { .. } => MessageKind::Takeover,
+            Message::TakeoverAnswer { .. } => MessageKind::TakeoverAnswer,
+            Message::Fenced { .. } => MessageKind::Fenced,
         }
     }
 
@@ -671,6 +763,20 @@ impl Message {
                     Ok(())
                 }
             }
+            Message::Standby { signal, .. } => signal.validate(),
+            Message::Fenced { host, proof, .. } => {
+                if proof.len() != 64 {
+                    return Err(ProtocolError::Limit("fencing proof"));
+                }
+                check_str(host, MAX_NAME_BYTES, "fenced host name")
+            }
+            Message::Takeover { proof, .. } => {
+                if proof.len() != 64 {
+                    Err(ProtocolError::Limit("takeover proof"))
+                } else {
+                    Ok(())
+                }
+            }
             Message::Command(c) => match c {
                 Command::MediaChange(mc) => {
                     let MediaChange {
@@ -689,6 +795,14 @@ impl Message {
                     } else {
                         Ok(())
                     }
+                }
+                Command::Line(v) => {
+                    if v.len() > MAX_MEMBERS {
+                        return Err(ProtocolError::Limit("succession line"));
+                    }
+                    v.iter().try_for_each(|e| {
+                        check_str(&e.display_name, MAX_NAME_BYTES, "successor name")
+                    })
                 }
                 Command::HostTransfer(h) => {
                     if let Some(d) = &h.descriptor {

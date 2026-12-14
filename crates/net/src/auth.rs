@@ -68,6 +68,25 @@ pub(crate) fn verify(id: &Identity, msg: &[u8], sig: &[u8]) -> bool {
     })
 }
 
+fn takeover_payload(room: &str, term: u64, host: &Identity) -> Vec<u8> {
+    let mut v = b"syncwatch takeover v1\0".to_vec();
+    v.extend_from_slice(room.as_bytes());
+    v.push(0);
+    v.extend_from_slice(&term.to_le_bytes());
+    v.extend_from_slice(&host.0);
+    v
+}
+
+/// Takeover proof (ADR 0016): the new main host signs the room and its succession term.
+pub fn sign_takeover(key: &IdentityKey, room: &str, term: u64) -> Vec<u8> {
+    key.sign(&takeover_payload(room, term, &key.public()))
+}
+
+/// Checks a takeover proof made by `host` for this room and term.
+pub fn verify_takeover(host: &Identity, room: &str, term: u64, proof: &[u8]) -> bool {
+    verify(host, &takeover_payload(room, term, host), proof)
+}
+
 /// Short printable form of an identity for logs (first 4 bytes, not secret).
 pub fn short_id(id: &Identity) -> String {
     id.0[..4].iter().map(|b| format!("{b:02x}")).collect()

@@ -30,6 +30,12 @@ pub struct AppPrefs {
     pub seat_keep_mins: u32,
     /// Members including the host a new room admits (2, 4, 8, 12 or 16).
     pub max_members: u8,
+    /// Invite rooms: the next host takes over after the host's link was silent this long
+    /// (the second in line after twice this), seconds (ADR 0016).
+    pub succession_grace_secs: u32,
+    /// Closing the window while hosting a room with members asks first (hand over, end the
+    /// room, cancel). Off: the room is handed over without asking.
+    pub ask_before_close_hosting: bool,
     /// Check GitHub for a newer release when SyncWatch starts (Milestone 9, Settings, About).
     pub check_updates: bool,
     /// "Skip this version": no prompt for exactly this version (a newer one prompts again).
@@ -47,6 +53,8 @@ impl Default for AppPrefs {
             invite_ttl_mins: 10,
             seat_keep_mins: 5,
             max_members: syncwatch_protocol::limits::DEFAULT_MEMBER_LIMIT,
+            succession_grace_secs: 8,
+            ask_before_close_hosting: true,
             check_updates: true,
             skip_version: String::new(),
         }
@@ -57,6 +65,7 @@ pub const SUB_SCALE_PCT: (u32, u32) = (50, 200);
 pub const GATE_TIMEOUT_SECS: (u32, u32) = (5, 120);
 pub const INVITE_TTL_MINS: (u32, u32) = (1, 1440);
 pub const SEAT_KEEP_MINS: (u32, u32) = (1, 60);
+pub const SUCCESSION_GRACE_SECS: (u32, u32) = (4, 60);
 
 impl AppPrefs {
     pub fn validate(&self) -> Result<(), String> {
@@ -83,6 +92,11 @@ impl AppPrefs {
             SEAT_KEEP_MINS,
             "How long a seat is kept (minutes)",
         )?;
+        range(
+            self.succession_grace_secs,
+            SUCCESSION_GRACE_SECS,
+            "The wait before the next host takes over (seconds)",
+        )?;
         if self.skip_version.len() > 32
             || !self
                 .skip_version
@@ -102,6 +116,13 @@ impl AppPrefs {
 
     pub fn mpv_hwdec(&self) -> &'static str {
         if self.hwdec { "auto-safe" } else { "no" }
+    }
+
+    pub fn succession_grace_us(&self) -> i64 {
+        i64::from(
+            self.succession_grace_secs
+                .clamp(SUCCESSION_GRACE_SECS.0, SUCCESSION_GRACE_SECS.1),
+        ) * 1_000_000
     }
 
     pub fn gate_timeout_us(&self) -> i64 {
@@ -208,6 +229,14 @@ mod tests {
                 max_members: 17,
                 ..d.clone()
             },
+            AppPrefs {
+                succession_grace_secs: 3,
+                ..d.clone()
+            },
+            AppPrefs {
+                succession_grace_secs: 61,
+                ..d.clone()
+            },
         ] {
             assert!(bad.validate().is_err(), "{bad:?}");
         }
@@ -246,6 +275,12 @@ pub fn defaults_from_toml(text: &str) -> AppPrefs {
                 p.max_members = num()
                     .and_then(|n| u8::try_from(n).ok())
                     .unwrap_or(p.max_members)
+            }
+            "succession_grace_secs" => {
+                p.succession_grace_secs = num().unwrap_or(p.succession_grace_secs)
+            }
+            "ask_before_close_hosting" => {
+                p.ask_before_close_hosting = flag().unwrap_or(p.ask_before_close_hosting)
             }
             "check_updates" => p.check_updates = flag().unwrap_or(p.check_updates),
             "preset" => {

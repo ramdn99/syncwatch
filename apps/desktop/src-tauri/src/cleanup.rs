@@ -99,7 +99,7 @@ pub fn remove_all_user_data(app: tauri::AppHandle) -> Result<(), String> {
         .args([FLAG, "--wait"])
         .spawn()
         .map_err(|e| format!("Could not start the cleanup: {e}"))?;
-    app.exit(0);
+    crate::room::quit_after(app, true);
     Ok(())
 }
 

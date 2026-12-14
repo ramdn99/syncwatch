@@ -97,6 +97,28 @@ pub struct ChatEngine {
     last_accepted: HashMap<MemberId, i64>,
 }
 
+/// Chat sent inside one frame (Welcome snapshot, host transfer) uses at most this many bytes,
+/// so the frame stays under `MAX_FRAME_BYTES` (64 KiB) whatever the messages' length.
+pub const CHAT_FRAME_BUDGET: usize = 40 * 1024;
+
+/// The newest messages that fit in `budget` bytes (in their original order). Before
+/// Milestone 9 a host transfer carried the whole history, and a long chat made the frame too
+/// large to send, so the transfer silently failed.
+pub fn fit_chat(v: Vec<ChatMessage>, budget: usize) -> Vec<ChatMessage> {
+    let mut used = 0usize;
+    let mut keep = 0usize;
+    for m in v.iter().rev() {
+        let size = m.text.len() + m.display_name.len() + 64;
+        if used + size > budget {
+            break;
+        }
+        used += size;
+        keep += 1;
+    }
+    let skip = v.len() - keep;
+    v.into_iter().skip(skip).collect()
+}
+
 impl ChatEngine {
     pub fn from_handover(
         history: Vec<ChatMessage>,

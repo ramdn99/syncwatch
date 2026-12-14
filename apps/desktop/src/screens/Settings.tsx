@@ -10,6 +10,7 @@ import { settingsText } from '../strings/connection-help';
 import { Icon } from '../ui/icons';
 import { SettingsConnection } from './SettingsConnection';
 import { MemberLimitSelect } from '../components/MemberLimit';
+import { ROOM_TEXT } from '../strings/room';
 
 /** Mirrors apps/desktop/src-tauri/src/prefs.rs. */
 export interface AppPrefs {
@@ -23,12 +24,16 @@ export interface AppPrefs {
   seatKeepMins: number;
   /** Members including the host a new room admits (2, 4, 8, 12 or 16). */
   maxMembers: number;
+  /** Invite rooms: silence before the next host takes over, seconds (ADR 0016). */
+  successionGraceSecs: number;
+  /** Closing the window while hosting asks first. */
+  askBeforeCloseHosting: boolean;
   /** Check GitHub for a newer release at start (Milestone 9). */
   checkUpdates: boolean;
   /** "Skip this version". */
   skipVersion: string;
 }
-export const PREFS_DEFAULTS: AppPrefs = { hwdec: true, subScalePct: 100, preset: 'everyone', gateTimeoutSecs: 15, noLimitDefault: false, inviteTtlMins: 10, seatKeepMins: 5, maxMembers: 12, checkUpdates: true, skipVersion: '' };
+export const PREFS_DEFAULTS: AppPrefs = { hwdec: true, subScalePct: 100, preset: 'everyone', gateTimeoutSecs: 15, noLimitDefault: false, inviteTtlMins: 10, seatKeepMins: 5, maxMembers: 12, successionGraceSecs: 8, askBeforeCloseHosting: true, checkUpdates: true, skipVersion: '' };
 export const prefs = {
   get: () => (inTauri() ? call<AppPrefs>('prefs_get') : Promise.resolve(PREFS_DEFAULTS)),
   set: (p: AppPrefs) => call<void>('prefs_set', { prefs: p }),
@@ -179,6 +184,29 @@ function RoomDefaultsSection({ p, save }: { p: AppPrefs; save: (p: AppPrefs) => 
         testId="setting-seat-keep"
         onSave={(v) => save({ ...p, seatKeepMins: v })}
       />
+      <NumberSetting
+        label={ROOM_TEXT.graceLabel}
+        unit="seconds"
+        value={p.successionGraceSecs}
+        def={8}
+        range={[4, 60]}
+        help={ROOM_TEXT.graceHelp}
+        testId="setting-succession-grace"
+        onSave={(v) => save({ ...p, successionGraceSecs: v })}
+      />
+      <label className="flex items-start gap-3">
+        <input
+          type="checkbox"
+          className="mt-1"
+          checked={p.askBeforeCloseHosting}
+          onChange={(e) => save({ ...p, askBeforeCloseHosting: e.target.checked })}
+          data-testid="setting-ask-before-close"
+        />
+        <span>
+          <span className="font-medium">{ROOM_TEXT.askBeforeClose}</span>
+          <span className="block text-muted">{ROOM_TEXT.askBeforeCloseHelp}</span>
+        </span>
+      </label>
     </section>
   );
 }
@@ -188,7 +216,7 @@ export const CHAT_LIMITS = [
   ['Message length', 'up to 500 characters (4 KB)'],
   ['Sending rate', 'up to 5 messages in 5 seconds'],
   ['Slow mode', 'set by the host for each room, up to 5 minutes between messages'],
-  ['History', 'the last 2000 messages of the room; late joiners see the last 200'],
+  ['History', 'the last 2000 messages of the room; late joiners see the last 200 (fewer when messages are long)'],
   ['After the room', 'nothing is kept: the chat ends with the room unless you export it'],
 ] as const;
 

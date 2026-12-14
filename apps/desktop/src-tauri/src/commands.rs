@@ -246,6 +246,18 @@ pub fn run(paths: AppPaths, libs: NativeLibs) {
             crate::window_state::restore(&window, &conn_paths.config);
             let main_hwnd = window.hwnd()?;
             crate::native::title_bar::apply(main_hwnd);
+            // Windows logoff, restart or shutdown while hosting: hand the room over.
+            let end_app = app.handle().clone();
+            crate::native::session_end::watch(main_hwnd, move || {
+                if end_app
+                    .state::<crate::room::RoomManager>()
+                    .hosting_with_members()
+                    .is_some()
+                {
+                    tracing::info!("Windows is ending the session: handing the room over");
+                    crate::room::quit_after(end_app.clone(), true);
+                }
+            });
             let surface = VideoSurface::attach(main_hwnd, probe.clone())?;
 
             let mut cfg = MpvConfig::new(surface.video_hwnd() as i64);
@@ -328,6 +340,7 @@ pub fn run(paths: AppPaths, libs: NativeLibs) {
             crate::room::room_invite_decide,
             crate::room::room_state,
             crate::room::room_leave,
+            crate::room::room_quit,
             crate::room::room_password,
             crate::room::room_action,
             crate::room::room_choose_file,
@@ -352,6 +365,30 @@ pub fn run(paths: AppPaths, libs: NativeLibs) {
             let closing = matches!(ev, W::CloseRequested { .. });
             if !(closing || matches!(ev, W::Moved(_) | W::Resized(_))) {
                 return;
+            }
+            // Closing while hosting a room with members (ADR 0016): ask, or hand over.
+            if let W::CloseRequested { api, .. } = ev
+                && !crate::room::quitting()
+                && let Some((members, next_host)) = w
+                    .app_handle()
+                    .state::<crate::room::RoomManager>()
+                    .hosting_with_members()
+            {
+                api.prevent_close();
+                let ask = w
+                    .app_handle()
+                    .state::<crate::prefs::PrefsService>()
+                    .get()
+                    .ask_before_close_hosting;
+                if ask {
+                    use tauri::Emitter;
+                    let _ = w.emit(
+                        "host-close-requested",
+                        crate::room::HostCloseDto { members, next_host },
+                    );
+                } else {
+                    crate::room::quit_after(w.app_handle().clone(), true);
+                }
             }
             if let Ok(mut g) = win_last.lock() {
                 // While dragging: at most every 0.5 s; always when closing.

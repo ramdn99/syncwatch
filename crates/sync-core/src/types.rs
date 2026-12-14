@@ -242,6 +242,8 @@ pub enum UiEvent {
     HostSettings(HostSettings),
     /// The room's member limit (everyone: from the snapshot and on every change).
     MemberLimit(u8),
+    /// The line of succession (successors with standby links, first takes over first).
+    Line(Vec<LineEntry>),
     Joining,
     Joined {
         me: MemberId,

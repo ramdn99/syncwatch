@@ -102,6 +102,8 @@ export type EndReason =
   | { kind: 'connectionLost'; seatKeepSecs: number }
   | { kind: 'notAdmitted' }
   | { kind: 'connectFailed'; reason: string }
+  | { kind: 'waitingForNewHost'; host: string; seatKeepSecs: number }
+  | { kind: 'roomMoved'; host: string }
   | { kind: 'error'; message: string };
 
 /** Host, manual invites (ADR 0014): one invite as the Invites list shows it. */
@@ -164,6 +166,10 @@ export interface RoomState {
   hostSettings: HostSettings | null;
   /** The room's member limit, host included (0 until the host says). */
   maxMembers: number;
+  /** Who takes over first if the main host leaves (invite rooms). */
+  nextHost: string | null;
+  /** The main host's name as the last takeover or hand-over announced it. */
+  mainHost: string | null;
   diag: RoomDiag;
   mediaEpoch: number;
   mediaDurationMs: number | null;
@@ -218,6 +224,9 @@ export interface RoomDiag {
   signalingHost: string;
   signalingConnected: boolean;
   signalingReconnects: number;
+  /** Standby links to or from successors (ADR 0016): ready, and kept. */
+  standbyReady?: number;
+  standbyKept?: number;
   events: { t: number; text: string }[];
   rejected: { member: number | null; who: string; what: string; count: number }[];
 }
@@ -257,6 +266,8 @@ export const EMPTY_ROOM: RoomState = {
   relayWarning: null,
   hostSettings: null,
   maxMembers: 0,
+  nextHost: null,
+  mainHost: null,
   diag: { relayOnly: false, iceServers: 0, signalingHost: '', signalingConnected: false, signalingReconnects: 0, events: [], rejected: [] },
   mediaEpoch: 0,
   mediaDurationMs: null,
@@ -360,6 +371,8 @@ export const room = {
   join: (name: string, code: string, password: string | null) => call<EntryOutcome>('room_join', { name, code, password }),
   state: () => (inTauri() ? invoke<RoomState>('room_state') : Promise.resolve(EMPTY_ROOM)),
   leave: () => call<void>('room_leave'),
+  /** Quit SyncWatch after leaving the room: hand it over (default) or end it for everyone. */
+  quit: (choice: 'handOver' | 'endRoom') => call<void>('room_quit', { choice }),
   password: (password: string) => call<void>('room_password', { password }),
   action: (action: RoomAction) => call<void>('room_action', roomActionArgs(action)),
   chooseFile: (path: string) => call<void>('room_choose_file', { path }),
@@ -494,6 +507,26 @@ export function fmtEta(secs: number | null): string {
   return `${Math.floor(secs / 3600)} h ${Math.floor((secs % 3600) / 60)} min`;
 }
 
+/** Closing the window while hosting a room with members (ADR 0016). */
+export interface HostCloseRequest {
+  members: number;
+  nextHost: string;
+}
+
+export function onHostCloseRequested(cb: (r: HostCloseRequest) => void): () => void {
+  if (!inTauri()) return () => {};
+  let un: (() => void) | undefined;
+  let gone = false;
+  void listen<HostCloseRequest>('host-close-requested', (e) => cb(e.payload)).then((u) => {
+    if (gone) u();
+    else un = u;
+  });
+  return () => {
+    gone = true;
+    un?.();
+  };
+}
+
 export function onRoomState(cb: (s: RoomState) => void): () => void {
   if (!inTauri()) return () => {};
   let un: (() => void) | undefined;
@@ -547,6 +580,10 @@ export function endText(r: EndReason | null): string | null {
       return `The host could not connect: ${r.reason}`;
     case 'notAdmitted':
       return 'The host did not let you in before the invite expired. Ask for a new invite.';
+    case 'waitingForNewHost':
+      return ROOM_TEXT.waitingForNewHost(r.host, Math.max(1, Math.round(r.seatKeepSecs / 60)));
+    case 'roomMoved':
+      return ROOM_TEXT.roomMoved(r.host);
     case 'error':
       return r.message;
   }

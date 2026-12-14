@@ -25,6 +25,18 @@ impl Peer {
         matches!(self, Peer::Host(_))
     }
 
+    /// The main host's display name as this peer knows it.
+    pub fn host_name(&self) -> Option<String> {
+        match self {
+            Peer::Host(h) => Some(h.cfg_name()),
+            Peer::Member(m) => m
+                .members
+                .iter()
+                .find(|i| i.is_host)
+                .map(|i| i.display_name.clone()),
+        }
+    }
+
     pub fn local(&self) -> &crate::local::Local {
         match self {
             Peer::Host(h) => &h.local,

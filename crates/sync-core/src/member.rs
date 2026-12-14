@@ -39,6 +39,10 @@ pub struct MemberMachine {
     pub closed: bool,
     /// The room's member limit as the host last said (0 = not known yet).
     pub max_members: u8,
+    /// The line of succession as the host last said (successors with standby links).
+    pub line: Vec<LineEntry>,
+    /// The chat as this member has it (a successor continues the room with it).
+    chat_history: std::collections::VecDeque<ChatMessage>,
 }
 
 impl MemberMachine {
@@ -67,14 +71,28 @@ impl MemberMachine {
             last_chat_seq: 0,
             closed: false,
             max_members: 0,
+            line: Vec::new(),
+            chat_history: std::collections::VecDeque::new(),
         }
+    }
+
+    fn remember_chat(&mut self, m: &ChatMessage) {
+        self.chat_history.push_back(m.clone());
+        while self.chat_history.len() > syncwatch_protocol::limits::HISTORY_CHAT {
+            self.chat_history.pop_front();
+        }
+    }
+
+    /// The chat this member has (oldest first).
+    pub fn chat_history(&self) -> Vec<ChatMessage> {
+        self.chat_history.iter().cloned().collect()
     }
 
     /// Host succession: the room state as this member knows it, to continue as the host.
     /// The room rules (seats with identities and custom permissions, default permissions,
     /// mutes, bans, lock) come from the [`SuccessionState`] the host kept us updated with;
-    /// the other seats wait for their owners to reconnect. Not carried: the chat history
-    /// (members keep what they already show). See ADR 0007.
+    /// the other seats wait for their owners to reconnect. The chat continues with the history
+    /// this member has (ADR 0016). See ADR 0007.
     fn succession_handover(&self) -> Option<HostHandover> {
         let me = self.me?;
         let mut mine = self.members.iter().find(|i| i.id == me).cloned()?;
@@ -128,7 +146,7 @@ impl MemberMachine {
             } else {
                 Permissions::default()
             },
-            chat: Vec::new(),
+            chat: self.chat_history(),
             chat_config: self.chat_config,
             chat_next_seq: self.last_chat_seq + 1,
             muted: rules.muted,
@@ -163,6 +181,7 @@ impl MemberMachine {
         m.members = h.members.clone();
         m.chat_config = h.chat_config;
         m.max_members = h.max_members;
+        m.chat_history = h.chat.iter().cloned().collect();
         m.local = local;
         m.local.is_host = false;
         m.next_ping_us = i64::MIN;
@@ -437,6 +456,7 @@ impl MemberMachine {
             Message::Command(c) => self.on_command(mono, c, out),
             Message::Chat(m) => {
                 self.last_chat_seq = self.last_chat_seq.max(m.seq).max(m.id.0);
+                self.remember_chat(&m);
                 if !self.local_mutes.contains(&m.sender) {
                     out.ui(UiEvent::ChatMessage(m));
                 }
@@ -517,7 +537,12 @@ impl MemberMachine {
             | Message::FileRequest { .. }
             | Message::FileHave { .. }
             | Message::FileCancel { .. }
-            | Message::TorrentMetaRequest { .. } => out.push(Effect::ProtocolViolation {
+            | Message::TorrentMetaRequest { .. }
+            // Succession messages are handled by the room session (standby links).
+            | Message::Standby { .. }
+            | Message::Takeover { .. }
+            | Message::TakeoverAnswer { .. }
+            | Message::Fenced { .. } => out.push(Effect::ProtocolViolation {
                 from: from.member,
                 what: "member-only message from the host",
             }),
@@ -544,9 +569,13 @@ impl MemberMachine {
         out.ui(UiEvent::Permissions(s.your_permissions));
         out.ui(UiEvent::ChatState(s.chat_state));
         out.ui(UiEvent::MemberLimit(s.max_members));
+        // The host's chat replaces ours (it is the room's): a reconnect or a new host. Only
+        // messages we do not show yet go to the UI.
+        let known: HashSet<ChatId> = self.chat_history.iter().map(|m| m.id).collect();
+        self.chat_history = s.chat.iter().cloned().collect();
         for m in s.chat {
             self.last_chat_seq = self.last_chat_seq.max(m.seq).max(m.id.0);
-            if !self.local_mutes.contains(&m.sender) {
+            if !known.contains(&m.id) && !self.local_mutes.contains(&m.sender) {
                 out.ui(UiEvent::ChatMessage(m));
             }
         }
@@ -622,10 +651,20 @@ impl MemberMachine {
                 out.ui(UiEvent::Members(v));
             }
             Command::ChatModeration(m) => match m {
-                Moderation::Delete(id) => out.ui(UiEvent::ChatDeleted(id)),
-                Moderation::Clear => out.ui(UiEvent::ChatCleared),
+                Moderation::Delete(id) => {
+                    self.chat_history.retain(|x| x.id != id);
+                    out.ui(UiEvent::ChatDeleted(id))
+                }
+                Moderation::Clear => {
+                    self.chat_history.clear();
+                    out.ui(UiEvent::ChatCleared)
+                }
                 Moderation::Mute(_) | Moderation::Unmute(_) => {}
             },
+            Command::Line(v) => {
+                self.line = v.clone();
+                out.ui(UiEvent::Line(v));
+            }
             Command::ChatState(s) => {
                 self.chat_config = s.config;
                 self.chat_state = s;

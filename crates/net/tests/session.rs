@@ -2,7 +2,7 @@
 //! Room sessions end to end, in process: a fake signaling server and fake transport links
 //! (offer/answer pairing, frames, closes, injected interruptions). Spec sections 6, 9 and 12.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use syncwatch_net::auth::IdentityKey;
 use syncwatch_net::session::*;
 use syncwatch_net::*;
@@ -63,6 +63,14 @@ struct World {
     /// The member's Open arrives late: after the host's first frames (the M9 relay race).
     late_member_open: bool,
     deferred: Vec<Ev>,
+    /// Nodes whose network is cut: no frame in or out (the links stay, silent).
+    cut: HashSet<usize>,
+    /// Single links that carry nothing (a partial network cut).
+    cut_links: HashSet<(usize, PeerId)>,
+    /// Nodes that never get an answer applied (their standby links never open).
+    block_answers: HashSet<usize>,
+    /// Events delivered at a later time (the watchdog's interruption, 4 s into a silence).
+    later: Vec<(i64, Ev)>,
 }
 
 fn cfg(name: &str, seed: u8) -> SessionConfig {
@@ -73,6 +81,7 @@ fn cfg(name: &str, seed: u8) -> SessionConfig {
         max_members: 12,
         gate_timeout_us: None,
         handshake: syncwatch_net::handshake::HandshakeMode::Signaling,
+        succession_grace_us: DEFAULT_SUCCESSION_GRACE_US,
     }
 }
 
@@ -92,6 +101,10 @@ impl World {
             no_path: false,
             late_member_open: false,
             deferred: Vec::new(),
+            cut: HashSet::new(),
+            cut_links: HashSet::new(),
+            block_answers: HashSet::new(),
+            later: Vec::new(),
         }
     }
 
@@ -178,6 +191,13 @@ impl World {
         let end = self.now + us;
         while self.now < end {
             self.now += TICK_US;
+            let now = self.now;
+            let (due, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.later)
+                .into_iter()
+                .partition(|(t, _)| *t <= now);
+            self.later = keep;
+            self.queue.extend(due.into_iter().map(|(_, e)| e));
+            self.settle();
             for i in 0..self.nodes.len() {
                 self.input(i, Input::Tick);
             }
@@ -228,6 +248,7 @@ impl World {
                         self.gathered(i, peer);
                     }
                     SignalData::Answer { .. } if self.no_path => {}
+                    SignalData::Answer { .. } if self.block_answers.contains(&i) => {}
                     SignalData::Answer { sdp } => {
                         let sdp = syncwatch_net::sdp::dtls_fingerprint(&sdp).unwrap_or(sdp);
                         // Pair with the answerer that owns this fingerprint.
@@ -285,6 +306,13 @@ impl World {
                         data[1] = (PROTOCOL_VERSION - 1) as u8;
                     }
                     if let Some((j, q)) = self.links.get(&(i, peer)).and_then(|l| l.remote) {
+                        if self.cut.contains(&i)
+                            || self.cut.contains(&j)
+                            || self.cut_links.contains(&(i, peer))
+                            || self.cut_links.contains(&(j, q))
+                        {
+                            continue;
+                        }
                         self.queue.push_back(Ev::Tr(
                             j,
                             TransportEvent::Frame {
@@ -503,6 +531,71 @@ impl World {
         }
     }
 
+    /// Both ends of every link of node i, as (node, peer) pairs.
+    fn pairs_of(&self, i: usize) -> Vec<((usize, PeerId), (usize, PeerId))> {
+        self.links
+            .iter()
+            .filter(|((n, _), _)| *n == i)
+            .filter_map(|(k, l)| l.remote.map(|r| (*k, r)))
+            .collect()
+    }
+
+    /// The watchdog reports a silent link 4 s into the silence (as the bridge does).
+    fn silence_later(&mut self, end: (usize, PeerId)) {
+        let ev = Ev::Tr(
+            end.0,
+            TransportEvent::Interrupted {
+                peer: end.1,
+                diag: Diagnostics {
+                    silence_ms: 4000,
+                    frames_rx: 1,
+                    frames_tx: 1,
+                    ice_state: "disconnected".into(),
+                    connection_state: "connected".into(),
+                    cause: "test",
+                },
+            },
+        );
+        self.later.push((self.now + 4_000_000, ev));
+    }
+
+    /// Node i's network is cut: its links go silent (both sides notice after 4 s).
+    fn cut(&mut self, i: usize) {
+        self.cut.insert(i);
+        for (a, b) in self.pairs_of(i) {
+            self.silence_later(a);
+            self.silence_later(b);
+        }
+    }
+
+    /// Node i's network comes back: links still alive recover.
+    fn heal(&mut self, i: usize) {
+        self.cut.remove(&i);
+        for (a, b) in self.pairs_of(i) {
+            for (n, p) in [a, b] {
+                self.queue
+                    .push_back(Ev::Tr(n, TransportEvent::Recovered { peer: p }));
+            }
+        }
+        self.settle();
+    }
+
+    /// One link goes silent (a partial cut).
+    fn cut_link(&mut self, i: usize, peer: PeerId) {
+        self.cut_links.insert((i, peer));
+        if let Some(r) = self.links.get(&(i, peer)).and_then(|l| l.remote) {
+            self.silence_later((i, peer));
+            self.silence_later(r);
+        }
+    }
+
+    /// The process of node i is killed (Stop-Process -Force, power loss): it never says
+    /// anything again and its links fall silent; nothing is closed.
+    fn kill(&mut self, i: usize) {
+        self.cut(i);
+        self.nodes[i].dead = true;
+    }
+
     /// The process of node i dies: its links break, signaling notices the closed socket
     /// (HostGone for a host), and it never says goodbye.
     fn crash(&mut self, i: usize) {
@@ -589,13 +682,16 @@ impl World {
     }
 
     fn host_link_of(&self, i: usize) -> PeerId {
-        *self
-            .links
-            .keys()
-            .filter(|(n, _)| *n == i)
-            .map(|(_, p)| p)
-            .max()
-            .unwrap()
+        // The session's own link to the host (members also keep standby links now).
+        self.nodes[i].s.host_link_peer().unwrap_or_else(|| {
+            *self
+                .links
+                .keys()
+                .filter(|(n, _)| *n == i)
+                .map(|(_, p)| p)
+                .max()
+                .unwrap()
+        })
     }
 
     fn in_room(&self, i: usize) -> bool {
@@ -1765,7 +1861,7 @@ fn a_dropped_member_rejoins_its_kept_seat_with_a_re_invite() {
 }
 
 #[test]
-fn make_host_is_refused_in_invite_rooms() {
+fn make_host_in_invite_rooms_moves_the_main_role_over_the_existing_link() {
     let mut w = World::new();
     let h = w.host_manual("Hana", 1, None);
     let (id, text) = w.make_invite(h, None);
@@ -1773,14 +1869,13 @@ fn make_host_is_refused_in_invite_rooms() {
     w.admit_by_reply(h, &id, &reply);
     let seat = w.members(h).iter().find(|i| !i.is_host).unwrap().id;
     w.ui_action(h, UiAction::MakeHost(seat));
-    assert!(
-        w.nodes[h]
-            .ui
-            .iter()
-            .any(|u| matches!(u, RoomUi::Error(e) if e.contains("Make host")))
-    );
-    assert!(w.nodes[h].s.is_host());
-    assert!(w.in_room(m));
+    w.run_for(1_000_000);
+    assert!(w.nodes[m].s.is_host(), "Mo is the main host");
+    assert!(!w.nodes[h].s.is_host());
+    assert!(w.in_room(m) && w.in_room(h));
+    assert_eq!((w.nodes[h].s.term(), w.nodes[m].s.term()), (1, 1));
+    chat(&mut w, h, "from the old host");
+    assert!(w.chats(m).contains(&"from the old host".to_owned()));
 }
 
 // ---- Milestone 9 fixes: manual-invite connections that wait, time out and say why --------
@@ -2231,4 +2326,426 @@ fn sixteen_people_share_one_room_over_invites() {
             .any(|e| e == "The room is full: 16 of 16")
     );
     assert!(matches!(ended(&w, x), Some(EndReason::AuthRejected { .. })));
+}
+
+// ---- Milestone 9: succession without a server, standby links, fencing (ADR 0016) ---------
+
+/// A manual-invite room: host Hana and `names` joined by invite, standby links settled.
+fn invite_room(names: &[&str]) -> (World, usize, Vec<usize>) {
+    let mut w = World::new();
+    w.sdp_mode = true;
+    let h = w.host_manual("Hana", 1, None);
+    let ms = names
+        .iter()
+        .enumerate()
+        .map(|(k, n)| join_by_invite(&mut w, h, n, 2 + k as u8))
+        .collect();
+    w.run_for(2_000_000);
+    (w, h, ms)
+}
+
+/// The last standby-link state a node reported: (ready, kept).
+fn standby(w: &World, i: usize) -> (u32, u32) {
+    w.nodes[i]
+        .ui
+        .iter()
+        .rev()
+        .find_map(|u| match u {
+            RoomUi::Standby { ready, wanted } => Some((*ready, *wanted)),
+            _ => None,
+        })
+        .unwrap_or((0, 0))
+}
+
+fn host_toasts(w: &World, i: usize) -> Vec<String> {
+    w.nodes[i]
+        .ui
+        .iter()
+        .filter_map(|u| match u {
+            RoomUi::HostIs { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn host_name(w: &World, i: usize) -> Option<String> {
+    w.members(i)
+        .into_iter()
+        .find(|m| m.is_host)
+        .map(|m| m.display_name)
+}
+
+/// Runs until `f` holds (at most `max_us`); returns the time it took.
+fn until(w: &mut World, max_us: i64, f: impl Fn(&World) -> bool) -> Option<i64> {
+    let start = w.now;
+    while w.now - start < max_us {
+        if f(w) {
+            return Some(w.now - start);
+        }
+        w.run_for(TICK_US);
+    }
+    f(w).then_some(w.now - start)
+}
+
+#[test]
+fn every_member_keeps_a_standby_link_to_each_successor_above_it() {
+    let (w, h, ms) = invite_room(&["Ana", "Ben", "Cem"]);
+    let (a, b, c) = (ms[0], ms[1], ms[2]);
+    // Line: Ana, then Ben (two successors while the room is small). Ana gets links from Ben
+    // and Cem; Ben has one to Ana and one from Cem; Cem has one to each.
+    assert_eq!(standby(&w, a), (2, 2), "Ana");
+    assert_eq!(standby(&w, b), (2, 2), "Ben");
+    assert_eq!(standby(&w, c), (2, 2), "Cem");
+    assert_eq!(standby(&w, h), (0, 0), "the host keeps none");
+    // The host relays without complaint, and the room itself is unchanged.
+    assert!(
+        !w.nodes[h]
+            .ui
+            .iter()
+            .any(|u| matches!(u, RoomUi::Rejected { .. })),
+        "{:?}",
+        w.nodes[h].ui
+    );
+    for i in [h, a, b, c] {
+        assert_eq!(w.nodes[i].s.term(), 0);
+    }
+}
+
+#[test]
+fn above_eight_people_only_the_first_successor_keeps_standby_links() {
+    let names = ["A", "B", "C", "D", "E", "F", "G", "H"];
+    let (w, h, ms) = invite_room(&names);
+    // 8 members besides the host: one successor (A) with a link from each of the other 7.
+    assert_eq!(standby(&w, ms[0]), (7, 7));
+    for &m in &ms[1..] {
+        assert_eq!(standby(&w, m), (1, 1), "member {m}");
+    }
+    assert_eq!(standby(&w, h), (0, 0));
+}
+
+#[test]
+fn hand_over_and_leave_moves_the_room_at_once() {
+    let (mut w, h, ms) = invite_room(&["Ana", "Ben", "Cem"]);
+    let (a, b, c) = (ms[0], ms[1], ms[2]);
+    chat(&mut w, b, "before the hand-over");
+    w.act(h, Action::HandOverAndLeave);
+    let took = until(&mut w, 5_000_000, |w| {
+        w.nodes[a].s.is_host()
+            && [b, c]
+                .iter()
+                .all(|&m| host_name(w, m).as_deref() == Some("Ana") && w.nodes[m].s.term() == 1)
+    })
+    .expect("everyone moved to Ana");
+    assert!(took < 2_000_000, "hand-over took {took} us");
+    w.run_for(1_000_000);
+    assert_eq!(w.nodes[h].ended, Some(EndReason::Left));
+    for m in [b, c] {
+        assert!(w.in_room(m), "{:?}", w.nodes[m].ended);
+        assert_eq!(host_toasts(&w, m).last().map(String::as_str), Some("Ana"));
+    }
+    // The old host is gone, the chat history is kept, and the room works.
+    assert!(
+        w.members(b)
+            .iter()
+            .all(|i| i.display_name != "Hana" || !i.connected)
+    );
+    chat(&mut w, c, "after the hand-over");
+    assert!(w.chats(b).contains(&"after the hand-over".to_owned()));
+    let syncwatch_sync_core::Peer::Host(host) = w.nodes[a].s.peer() else {
+        panic!()
+    };
+    assert!(
+        host.chat_history()
+            .iter()
+            .any(|m| m.text == "before the hand-over")
+    );
+}
+
+#[test]
+fn killed_host_the_first_successor_takes_over_after_the_grace_period() {
+    let (mut w, h, ms) = invite_room(&["Ana", "Ben", "Cem"]);
+    let (a, b, c) = (ms[0], ms[1], ms[2]);
+    chat(&mut w, c, "before the kill");
+    w.kill(h);
+    // Not before the grace period (8 s of silence)...
+    w.run_for(7_000_000);
+    assert!(!w.nodes[a].s.is_host());
+    // ...then Ana takes over and Ben and Cem come over their standby links.
+    let took = until(&mut w, 10_000_000, |w| {
+        [b, c]
+            .iter()
+            .all(|&m| host_name(w, m).as_deref() == Some("Ana") && w.in_room(m))
+    })
+    .expect("members moved to Ana");
+    let total = 7_000_000 + took;
+    assert!(
+        (8_000_000..9_000_000).contains(&total),
+        "takeover after {total} us"
+    );
+    for m in [a, b, c] {
+        assert_eq!(w.nodes[m].s.term(), 1);
+        assert!(w.nodes[m].ended.is_none());
+    }
+    chat(&mut w, b, "after the kill");
+    assert!(w.chats(a).contains(&"after the kill".to_owned()));
+    assert!(w.chats(c).contains(&"after the kill".to_owned()));
+    // Ana keeps the old host's seat for a re-invite? No: the old host's seat is not kept
+    // (it was the host); the members' seats are theirs again.
+    let seats: Vec<String> = w
+        .members(a)
+        .into_iter()
+        .filter(|i| i.connected)
+        .map(|i| i.display_name)
+        .collect();
+    assert_eq!(seats, vec!["Ana", "Ben", "Cem"]);
+    // The new standby line forms under Ana: Ben first, then Cem.
+    w.run_for(2_000_000);
+    assert_eq!(standby(&w, b), (1, 1));
+    assert_eq!(standby(&w, c), (1, 1));
+}
+
+#[test]
+fn second_in_line_takes_over_when_the_first_is_gone_too() {
+    let (mut w, h, ms) = invite_room(&["Ana", "Ben", "Cem"]);
+    let (a, b, c) = (ms[0], ms[1], ms[2]);
+    w.kill(h);
+    w.kill(a);
+    let took = until(&mut w, 30_000_000, |w| {
+        w.nodes[b].s.is_host() && host_name(w, c).as_deref() == Some("Ben") && w.in_room(c)
+    })
+    .expect("Ben took over with Cem");
+    assert!((16_000_000..17_000_000).contains(&took), "{took} us");
+    assert_eq!(w.nodes[c].s.term(), 1);
+}
+
+#[test]
+fn a_member_without_a_standby_link_is_re_invited_by_the_new_host() {
+    let mut w = World::new();
+    w.sdp_mode = true;
+    let h = w.host_manual("Hana", 1, None);
+    let a = join_by_invite(&mut w, h, "Ana", 2);
+    let b = join_by_invite(&mut w, h, "Ben", 3);
+    // Cem's standby links can never open (for example a firewall that allows only the host).
+    w.block_answers.insert(w.nodes.len());
+    let c = join_by_invite(&mut w, h, "Cem", 4);
+    w.run_for(2_000_000);
+    assert_eq!(standby(&w, c).0, 0);
+    w.kill(h);
+    until(&mut w, 15_000_000, |w| w.nodes[a].s.is_host()).expect("Ana took over");
+    // Cem waits, then is told who will invite it.
+    until(&mut w, 40_000_000, |w| w.nodes[c].ended.is_some()).expect("Cem gives up waiting");
+    assert_eq!(
+        w.nodes[c].ended,
+        Some(EndReason::WaitingForNewHost {
+            host: "Ana".into(),
+            seat_keep_secs: 300
+        })
+    );
+    // Ana keeps Cem's seat and re-invites it.
+    let seat = w
+        .members(a)
+        .into_iter()
+        .find(|i| i.display_name == "Cem")
+        .expect("Cem's seat is kept");
+    assert!(!seat.connected);
+    w.block_answers.clear();
+    let (rid, rtext) = w.make_invite(a, Some(seat.id));
+    let (c2, reply) = w.answer("Cem", 4, &rtext, None);
+    w.admit_by_reply(a, &rid, &reply);
+    assert!(w.in_room(c2));
+    assert!(w.members(a).iter().any(|i| i.id == seat.id && i.connected));
+    assert!(w.in_room(b));
+}
+
+#[test]
+fn an_old_host_that_comes_back_after_a_network_cut_steps_down() {
+    let (mut w, h, ms) = invite_room(&["Ana", "Ben", "Cem"]);
+    let (a, b, c) = (ms[0], ms[1], ms[2]);
+    w.cut(h);
+    until(&mut w, 15_000_000, |w| {
+        w.nodes[a].s.is_host() && [b, c].iter().all(|&m| w.nodes[m].s.term() == 1)
+    })
+    .expect("Ana took over");
+    // The network comes back 20 s into the cut: the old links recover, the old host talks
+    // on them, and the members tell it the room moved.
+    w.run_for(8_000_000);
+    assert!(w.nodes[h].ended.is_none());
+    w.heal(h);
+    until(&mut w, 5_000_000, |w| w.nodes[h].ended.is_some()).expect("the old host stepped down");
+    assert_eq!(
+        w.nodes[h].ended,
+        Some(EndReason::RoomMoved { host: "Ana".into() })
+    );
+    for m in [a, b, c] {
+        assert!(w.in_room(m) && w.nodes[m].ended.is_none());
+    }
+    chat(&mut w, c, "still here");
+    assert!(w.chats(a).contains(&"still here".to_owned()));
+}
+
+#[test]
+fn a_successor_that_alone_lost_the_host_steps_back_when_members_refuse() {
+    let (mut w, h, ms) = invite_room(&["Ana", "Ben", "Cem"]);
+    let (a, b, c) = (ms[0], ms[1], ms[2]);
+    // Only the link between Ana and the host goes silent; everyone else is fine.
+    let link = w.host_link_of(a);
+    w.cut_link(a, link);
+    w.run_for(15_000_000);
+    // Ana tried, Ben and Cem refused (their host is right there), Ana stepped back.
+    assert!(
+        matches!(w.nodes[a].ended, Some(EndReason::ConnectionLost { .. })),
+        "{:?} host={} ui={:?}",
+        w.nodes[a].ended,
+        w.nodes[a].s.is_host(),
+        w.nodes[a].ui.iter().rev().take(12).collect::<Vec<_>>()
+    );
+    assert!(w.nodes[h].s.is_host());
+    for m in [b, c] {
+        assert!(w.in_room(m));
+        assert_eq!(w.nodes[m].s.term(), 0);
+        assert_eq!(host_name(&w, m).as_deref(), Some("Hana"));
+    }
+    // The host never steps down for it.
+    assert!(w.nodes[h].ended.is_none());
+}
+
+#[test]
+fn a_successor_cut_off_from_everyone_does_not_take_over() {
+    let (mut w, h, ms) = invite_room(&["Ana", "Ben", "Cem"]);
+    let (a, b, c) = (ms[0], ms[1], ms[2]);
+    w.cut(a);
+    w.run_for(40_000_000);
+    assert!(
+        !w.nodes[a].s.is_host(),
+        "no takeover without anyone to continue with"
+    );
+    assert!(w.nodes[h].s.is_host());
+    for m in [b, c] {
+        assert!(w.in_room(m));
+        assert_eq!(w.nodes[m].s.term(), 0);
+    }
+    // The line moves on: Ben is first now, and Cem keeps a standby link to him.
+    w.run_for(2_000_000);
+    assert_eq!(standby(&w, c), (1, 1));
+}
+
+/// Sends a raw room frame from node i on link `peer` (a forged or misbehaving client).
+fn send_raw(w: &mut World, i: usize, peer: PeerId, term: u64, msg: &Message) {
+    let mut data = vec![FRAME_ROOM];
+    data.extend(encode_term(term, msg).unwrap());
+    w.exec(
+        i,
+        vec![Output::Send {
+            peer,
+            lane: Lane::Reliable,
+            data,
+        }],
+    );
+    w.settle();
+}
+
+#[test]
+fn a_forged_room_moved_message_is_rejected_and_logged() {
+    let (mut w, h, ms) = invite_room(&["Ana", "Ben", "Cem"]);
+    let c = ms[2];
+    let link = w.host_link_of(c);
+    let me = IdentityKey::from_secret([4; 32]);
+    // Cem is not a successor: its own signature proves nothing.
+    let forged = Message::Fenced {
+        term: 5,
+        host: "Cem".into(),
+        identity: me.public(),
+        proof: syncwatch_net::auth::sign_takeover(&me, w.nodes[h].s.room_code().unwrap(), 5),
+    };
+    send_raw(&mut w, c, link, 5, &forged);
+    // Garbage proof from a real successor's identity.
+    let ana = IdentityKey::from_secret([2; 32]).public();
+    let garbage = Message::Fenced {
+        term: 5,
+        host: "Ana".into(),
+        identity: ana,
+        proof: vec![7; 64],
+    };
+    send_raw(&mut w, c, link, 5, &garbage);
+    w.run_for(1_000_000);
+    assert!(w.nodes[h].s.is_host() && w.nodes[h].ended.is_none());
+    let logged = w.nodes[h]
+        .ui
+        .iter()
+        .filter(|u| matches!(u, RoomUi::Rejected { what, .. } if what.contains("room moved")))
+        .count();
+    assert_eq!(
+        logged,
+        2,
+        "{:?}",
+        w.nodes[h].ui.iter().rev().take(8).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn the_host_relays_standby_signals_only_inside_the_line() {
+    let (mut w, h, ms) = invite_room(&["Ana", "Ben", "Cem", "Dan"]);
+    let (c, d) = (ms[2], ms[3]);
+    // Cem and Dan are both outside the line (Ana, Ben): no link between them.
+    let link = w.host_link_of(c);
+    let dan = w
+        .members(h)
+        .into_iter()
+        .find(|i| i.display_name == "Dan")
+        .unwrap()
+        .id;
+    let before = w.nodes[d].ui.len();
+    send_raw(
+        &mut w,
+        c,
+        link,
+        0,
+        &Message::Standby {
+            peer: dan,
+            signal: StandbySignal::Offer("v=0".into()),
+        },
+    );
+    assert!(
+        w.nodes[h].ui.iter().any(
+            |u| matches!(u, RoomUi::Rejected { what, .. } if what.contains("outside the line"))
+        )
+    );
+    assert_eq!(standby(&w, d), (2, 2), "Dan unchanged");
+    let _ = before;
+}
+
+#[test]
+fn ban_list_mutes_lock_limit_and_chat_survive_a_crash_takeover() {
+    let (mut w, h, ms) = invite_room(&["Ana", "Ben", "Cem"]);
+    let (a, b, c) = (ms[0], ms[1], ms[2]);
+    let seat_of = |w: &World, name: &str| {
+        w.members(h)
+            .into_iter()
+            .find(|i| i.display_name == name)
+            .unwrap()
+            .id
+    };
+    chat(&mut w, b, "remember me");
+    let cem = seat_of(&w, "Cem");
+    w.ui_action(h, UiAction::Moderate(Moderation::Mute(cem)));
+    w.ui_action(h, UiAction::SetMaxMembers(8));
+    w.ui_action(h, UiAction::Lock(true));
+    w.run_for(1_000_000);
+    w.kill(h);
+    until(&mut w, 15_000_000, |w| {
+        w.nodes[a].s.is_host() && w.in_room(b) && w.in_room(c) && w.nodes[c].s.term() == 1
+    })
+    .expect("takeover");
+    w.run_for(1_000_000);
+    let syncwatch_sync_core::Peer::Host(host) = w.nodes[a].s.peer() else {
+        panic!()
+    };
+    let st = host.succession_state();
+    assert!(st.locked);
+    assert_eq!(st.max_members, 8);
+    assert_eq!(st.muted, vec![IdentityKey::from_secret([4; 32]).public()]);
+    assert!(host.chat_history().iter().any(|m| m.text == "remember me"));
+    // Cem is still muted under the new host.
+    chat(&mut w, c, "am I muted?");
+    assert!(!w.chats(a).contains(&"am I muted?".to_owned()));
 }

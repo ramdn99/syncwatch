@@ -317,6 +317,9 @@ impl From<syncwatch_sync_core::HostSettings> for HostSettingsDto {
 pub struct DiagDto {
     /// "Always use relay" for this room (what the invite or reply carries).
     relay_only: bool,
+    /// Standby links to or from successors: ready, and kept (ADR 0016).
+    standby_ready: u32,
+    standby_kept: u32,
     /// How many ICE servers this room uses (no addresses).
     ice_servers: usize,
     signaling_host: String,
@@ -402,6 +405,10 @@ pub struct RoomStateDto {
     host_settings: Option<HostSettingsDto>,
     /// The room's member limit, host included (everyone; 0 until the host says).
     max_members: u8,
+    /// Who takes over first if the main host leaves (invite rooms).
+    next_host: Option<String>,
+    /// The main host's name, as the last takeover or hand-over announced it.
+    main_host: Option<String>,
     diag: DiagDto,
     /// The room's current media epoch (chat chips of older epochs are not seekable).
     media_epoch: u64,
@@ -778,6 +785,25 @@ impl Mirror {
                 self.event(text.clone());
                 self.toast(text);
             }
+            RoomUi::HostIs { name, you } => {
+                self.event(format!("main host: {name}"));
+                self.toast(if you {
+                    "You are now the host.".to_owned()
+                } else {
+                    format!("{name} is now the host")
+                });
+                self.s.main_host = Some(name);
+                if !you {
+                    self.s.host_settings = None;
+                }
+            }
+            RoomUi::Standby { ready, wanted } => {
+                if (ready, wanted) != (self.s.diag.standby_ready, self.s.diag.standby_kept) {
+                    self.event(format!("standby links: {ready} of {wanted} ready"));
+                }
+                self.s.diag.standby_ready = ready;
+                self.s.diag.standby_kept = wanted;
+            }
             RoomUi::PasswordIgnored => {
                 self.s.password_ignored = true;
                 self.event("the room has no password; the typed one was ignored");
@@ -827,6 +853,16 @@ impl Mirror {
             }
             UiEvent::HostSettings(s) => self.s.host_settings = Some(s.into()),
             UiEvent::MemberLimit(n) => self.s.max_members = n,
+            UiEvent::Line(v) => {
+                let next = v.first().map(|e| e.display_name.clone());
+                if next != self.s.next_host {
+                    self.event(match &next {
+                        Some(n) => format!("next host in line: {n}"),
+                        None => "no one in line to take over".to_owned(),
+                    });
+                }
+                self.s.next_host = next;
+            }
             UiEvent::Gate(g) => {
                 if g.active != self.s.gate.active {
                     self.event(if g.active {
@@ -1040,12 +1076,17 @@ impl Mirror {
             }),
             UiEvent::BecameHost => {
                 self.event("became the host");
-                self.toast("You are the host now.")
+                // Invite rooms announce the new host with HostIs (one toast for everyone).
+                if self.s.handshake != "manual" {
+                    self.toast("You are the host now.")
+                }
             }
             UiEvent::HostChanged { .. } => {
                 self.s.host_settings = None;
                 self.event("the host role moved");
-                self.toast("The host role moved to another member.")
+                if self.s.handshake != "manual" {
+                    self.toast("The host role moved to another member.")
+                }
             }
             UiEvent::Kicked { banned } => self.event(if banned {
                 "banned by the host"
@@ -1379,6 +1420,7 @@ async fn start(app: AppHandle, name: String, mode: Mode) -> Result<EntryOutcome,
         },
         gate_timeout_us: Some(prefs.gate_timeout_us()),
         handshake,
+        succession_grace_us: prefs.succession_grace_us(),
     };
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (tr_tx, tr_rx) = mpsc::unbounded_channel();
@@ -2526,6 +2568,87 @@ pub fn room_leave(m: State<'_, RoomManager>) -> Result<(), String> {
     m.send(Cmd::Action(Action::Leave))
 }
 
+/// Set once SyncWatch is quitting (the close dialog, an update, the end of the Windows
+/// session): later close requests go straight through.
+static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn quitting() -> bool {
+    QUITTING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+impl RoomManager {
+    /// Hosting a room with other members connected: their number and the next host's name.
+    pub fn hosting_with_members(&self) -> Option<(usize, String)> {
+        let s = self.state.lock().ok()?;
+        if !s.active || !s.is_host {
+            return None;
+        }
+        let n = s
+            .members
+            .iter()
+            .filter(|m| !m.is_you && m.connected)
+            .count();
+        (n > 0).then(|| (n, s.next_host.clone().unwrap_or_default()))
+    }
+
+    fn room_active(&self) -> bool {
+        self.state.lock().map(|s| s.active).unwrap_or(false)
+    }
+}
+
+/// Quits SyncWatch after leaving the room: hosting, the room goes to the next host
+/// (`hand_over`) or ends for everyone. Waits for the session to finish, at most about 2 s
+/// (the last frames need the bridge), then exits. Never blocks the UI thread.
+pub fn quit_after(app: AppHandle, hand_over: bool) {
+    if QUITTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let m = app.state::<RoomManager>();
+    let active = m.room_active();
+    if active {
+        let a = if hand_over {
+            Action::HandOverAndLeave
+        } else {
+            Action::Leave
+        };
+        tracing::info!(hand_over, "quitting: leaving the room first");
+        let _ = m.send(Cmd::Action(a));
+    }
+    tauri::async_runtime::spawn(async move {
+        let start = Instant::now();
+        if active {
+            while start.elapsed() < Duration::from_millis(1800)
+                && app.state::<RoomManager>().room_active()
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            // The bridge sends the last frames (the session closed its links after a flush).
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        tracing::info!(ms = start.elapsed().as_millis() as u64, "quitting");
+        app.exit(0);
+    });
+}
+
+/// The close dialog's choice: "handOver" (default) or "endRoom".
+#[tauri::command]
+pub fn room_quit(app: AppHandle, choice: String) -> Result<(), String> {
+    match choice.as_str() {
+        "handOver" => quit_after(app, true),
+        "endRoom" => quit_after(app, false),
+        _ => return Err("Unknown choice.".into()),
+    }
+    Ok(())
+}
+
+/// What the close dialog shows.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostCloseDto {
+    pub members: usize,
+    pub next_host: String,
+}
+
 #[tauri::command]
 pub fn room_password(m: State<'_, RoomManager>, password: String) -> Result<(), String> {
     m.send(Cmd::Action(Action::SubmitPassword(password)))
@@ -3538,6 +3661,7 @@ mod tests {
             ice: IceConfig::default(),
             max_members: 12,
             gate_timeout_us: None,
+            succession_grace_us: syncwatch_net::session::DEFAULT_SUCCESSION_GRACE_US,
             handshake: syncwatch_net::handshake::HandshakeMode::Signaling,
         };
         let clock = Clock {

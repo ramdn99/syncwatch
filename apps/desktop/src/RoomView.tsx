@@ -8,6 +8,7 @@ import { ChatPanel } from './components/ChatPanel';
 import { ShortcutsHelp } from './components/ShortcutsHelp';
 import { HostControls } from './components/HostControls';
 import { MembersPanel } from './components/MembersPanel';
+import { ReinviteList } from './components/HostClose';
 import { ROOM_TEXT } from './strings/room';
 import { VideoArea } from './components/VideoArea';
 import { GATE_BANNER_DELAY_MS, useDelayedTrue } from './lib/delayed';
@@ -661,6 +662,14 @@ export function RoomView({ onLeave, onOpenSettings }: { onLeave: () => void; onO
                   invites={rs.handshake === 'manual'}
                   onReinvite={(m) => void room.invite.create(m).catch((e) => setError(friendlyError(e).text))}
                 />
+                {!isHost && rs.nextHost && (
+                  <p className="px-3 pb-2 text-xs text-muted" data-testid="next-host">
+                    {ROOM_TEXT.nextHost(rs.nextHost)}
+                  </p>
+                )}
+                {isHost && rs.handshake === 'manual' && (
+                  <ReinviteList members={rs.members} onReinvite={(m) => void room.invite.create(m).catch((e) => setError(friendlyError(e).text))} />
+                )}
                 {isHost && rs.handshake === 'manual' && (
                   <div className="border-t border-border p-3">
                     <InvitesPanel rs={rs} />

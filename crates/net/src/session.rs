@@ -16,9 +16,13 @@
 
 use crate::auth::*;
 use crate::handshake::HandshakeMode;
+#[path = "session_succession.rs"]
+mod succession;
 use crate::invite::{self, Candidate, Invite, InviteError, Reply};
 use crate::transport::*;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use succession::{Standby, TakeoverState};
 use syncwatch_protocol::auth::{AuthMsg, AuthReject, decode_auth, encode_auth};
 use syncwatch_protocol::signaling::{ClientMsg, ServerMsg, SigError, SigPeer, SignalData};
 use syncwatch_protocol::{self as proto, Channel, Identity, MemberId, Message, RejectReason};
@@ -60,7 +64,13 @@ pub struct SessionConfig {
     pub gate_timeout_us: Option<i64>,
     /// How the first offer and answer travel (ADR 0014).
     pub handshake: HandshakeMode,
+    /// Invite rooms: the successor ranked r takes over once its link to the host has been
+    /// silent for this times (r + 1) (Settings > Room defaults; ADR 0016).
+    pub succession_grace_us: i64,
 }
+
+/// The default succession grace period (the wait the dev signaling succession used).
+pub const DEFAULT_SUCCESSION_GRACE_US: i64 = SUCCESSION_WAIT_US;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Input {
@@ -90,6 +100,9 @@ pub enum Action {
     Refuse(String),
     /// Host: forget an invite (closes its pending connection).
     RemoveInvite(String),
+    /// Host: hand the room to the next in line, then leave (closing the window, quitting,
+    /// an update restart). Without members it simply closes the room.
+    HandOverAndLeave,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -162,6 +175,17 @@ pub enum EndReason {
     ConnectionLost {
         seat_keep_secs: u64,
     },
+    /// The host left and `host` continues the room, but this member had no standby link to
+    /// it: the new host re-invites us into our kept seat (ADR 0016).
+    WaitingForNewHost {
+        host: String,
+        seat_keep_secs: u64,
+    },
+    /// This host was replaced while it was away (crash, cut network); the room continues
+    /// with `host`. It can come back only as a member, with a fresh invite.
+    RoomMoved {
+        host: String,
+    },
     /// Manual invites: the host did not admit this member before the invite expired.
     NotAdmitted,
     /// Manual invites: the host admitted us and tried to connect, but no connection could be
@@ -223,6 +247,16 @@ pub enum RoomUi {
     },
     /// A pasted invite or reply was refused (friendly text pointing at the right step).
     InviteError(String),
+    /// Somebody became the main host (`you`: this app). Toast and diagnostics event.
+    HostIs {
+        name: String,
+        you: bool,
+    },
+    /// Diagnostics: standby links that are ready, out of those being kept (ADR 0016).
+    Standby {
+        ready: u32,
+        wanted: u32,
+    },
     Core(UiEvent),
 }
 
@@ -353,6 +387,11 @@ struct Link {
     /// Host, manual invites: admitted while the room was full. The connection is made only to
     /// tell the joiner "The room is full", then closed.
     reject_full: bool,
+    /// A standby link (ADR 0016): idle until a takeover.
+    standby: Option<Standby>,
+    /// The link to a host that was replaced: kept a while to tell it the room moved.
+    stale_host: bool,
+    fenced_at: Option<i64>,
 }
 
 impl Link {
@@ -379,6 +418,9 @@ impl Link {
             ice: String::new(),
             early_auth: Vec::new(),
             reject_full: false,
+            standby: None,
+            stale_host: false,
+            fenced_at: None,
         }
     }
 
@@ -426,8 +468,9 @@ pub struct RoomSession {
     ended: bool,
     /// Host: members whose link closed; sync-core gets PeerLeft for them.
     pending_left: Vec<MemberId>,
-    /// Old host: the link and signaling number of the member receiving the host role.
-    transfer_target: Option<(PeerId, SigPeer)>,
+    /// Old host: the link and signaling number (dev signaling only) of the member receiving
+    /// the host role.
+    transfer_target: Option<(PeerId, Option<SigPeer>)>,
     /// Member: when signaling reported the host gone (host succession, ADR 0007).
     host_gone_at: Option<i64>,
     claimed: bool,
@@ -446,6 +489,32 @@ pub struct RoomSession {
     password_stage: bool,
     /// Member, manual invites: end if the host has not admitted us by then.
     admit_deadline: Option<i64>,
+    // --- succession without a server (ADR 0016) ---
+    /// The succession term this side knows (fencing token; in every frame).
+    term: u64,
+    /// Successor: the room password the host sent (for the standby links and after takeover).
+    room_secret: Option<Option<String>>,
+    /// Member: when the link to the host went silent or closed.
+    host_silent_since: Option<i64>,
+    /// Member: the host announced a hand-over to this member.
+    host_leaving_to: Option<MemberId>,
+    /// New host: the takeover and its answers.
+    takeover: Option<TakeoverState>,
+    takeover_crash: bool,
+    became_host_done: bool,
+    /// Member: a failed standby link to this successor is tried again after this.
+    standby_retry: BTreeMap<MemberId, i64>,
+    /// Host: standby signals relayed per member in the current minute.
+    relay_budget: BTreeMap<MemberId, (i64, u32)>,
+    /// Host: successors that have the room secret; every identity ever announced as one.
+    secret_sent: BTreeSet<MemberId>,
+    announced: BTreeSet<[u8; 32]>,
+    /// The current main host's takeover proof (identity, name, signature), to fence the old one.
+    proof: Option<(Identity, String, Vec<u8>)>,
+    standby_shown: (u32, u32),
+    /// Host: leave once the hand-over went out.
+    leave_after_handover: bool,
+    last_now: i64,
 }
 
 impl RoomSession {
@@ -625,6 +694,21 @@ impl RoomSession {
             my_reply: None,
             wrong_attempts: 0,
             password_stage: false,
+            term: 0,
+            room_secret: None,
+            host_silent_since: None,
+            host_leaving_to: None,
+            takeover: None,
+            takeover_crash: false,
+            became_host_done: false,
+            standby_retry: BTreeMap::new(),
+            relay_budget: BTreeMap::new(),
+            secret_sent: BTreeSet::new(),
+            announced: BTreeSet::new(),
+            proof: None,
+            standby_shown: (0, 0),
+            leave_after_handover: false,
+            last_now: 0,
         }
     }
 
@@ -689,6 +773,7 @@ impl RoomSession {
         if self.ended {
             return out;
         }
+        self.last_now = clock.mono_us;
         match input {
             Input::Signaling(m) => self.on_signaling(clock, m, &mut out),
             Input::SignalingReconnected => self.on_signaling_reconnected(&mut out),
@@ -700,7 +785,15 @@ impl RoomSession {
         // Departures are delivered in the same step as the close that caused them, so a quick
         // reconnect can never be overtaken by its own stale PeerLeft.
         self.flush_pending_left(clock, &mut out);
+        if !self.ended {
+            self.succession_upkeep(clock.mono_us, &mut out);
+        }
         out
+    }
+
+    /// The succession term this side knows (diagnostics and tests).
+    pub fn term(&self) -> u64 {
+        self.term
     }
 
     // ------------------------------------------------------------------ helpers -----------
@@ -757,7 +850,7 @@ impl RoomSession {
     }
 
     fn send_room(&self, peer: PeerId, msg: &Message, out: &mut Vec<Output>) {
-        match proto::encode(msg) {
+        match proto::encode_term(self.term, msg) {
             Ok(b) => {
                 let mut data = Vec::with_capacity(b.len() + 1);
                 data.push(FRAME_ROOM);
@@ -918,6 +1011,15 @@ impl RoomSession {
                             self.after_becoming_host(clock, out);
                             continue;
                         }
+                        UiEvent::HostChanged { new_host }
+                            if !self.peer.is_host() && self.is_manual() =>
+                        {
+                            // Invite rooms: the new host comes over our standby link to it.
+                            self.host_leaving_to = Some(*new_host);
+                            if let Peer::Member(m) = &self.peer {
+                                self.host_identity = m.host_identity;
+                            }
+                        }
                         UiEvent::HostChanged { .. } if !self.peer.is_host() => {
                             let w = self.transfer.get_or_insert(TransferWait {
                                 p2p: false,
@@ -958,12 +1060,45 @@ impl RoomSession {
                 l.close_at.get_or_insert(now + FLUSH_US);
             }
         }
-        out.push(Output::Signaling(ClientMsg::TransferHost { to: sig }));
+        if let Some(sig) = sig {
+            out.push(Output::Signaling(ClientMsg::TransferHost { to: sig }));
+        }
+        if self.is_manual() {
+            // The new host continues under the next term; our invites are void.
+            self.term += 1;
+            self.became_host_done = false;
+            self.takeover = None;
+            self.secret_sent.clear();
+            let pending: Vec<PeerId> = self.invites.values().map(|p| p.link).collect();
+            self.invites.clear();
+            for id in pending {
+                if id != link_id && self.links.contains_key(&id) {
+                    self.close_link_now(id, out);
+                }
+            }
+            if let Some(name) = self.peer.host_name() {
+                out.push(Output::Ui(RoomUi::HostIs { name, you: false }));
+            }
+        }
+        if self.leave_after_handover {
+            self.send_room(link_id, &Message::Bye, out);
+            self.end_soon(now, EndReason::Left);
+        }
         tracing::info!("host role handed over");
     }
 
     /// New host, right after the handover made our sync-core the host.
     fn after_becoming_host(&mut self, clock: Clock, out: &mut Vec<Output>) {
+        if self.is_manual() {
+            // sync-core reports BecameHost twice (the member's handover and the new host's
+            // takeover announcement): act once.
+            if !self.became_host_done {
+                self.became_host_done = true;
+                let crash = self.takeover_crash;
+                self.became_host_manual(clock, crash, out);
+            }
+            return;
+        }
         if let Some(pw) = self.handover_password.take() {
             self.password = pw;
         }
@@ -1315,6 +1450,10 @@ impl RoomSession {
         let now = clock.mono_us;
         match e {
             TransportEvent::LocalSignal { peer, data } => {
+                if self.links.get(&peer).is_some_and(|l| l.standby.is_some()) {
+                    self.standby_local_signal(peer, data, out);
+                    return;
+                }
                 if self.is_manual() {
                     self.manual_local_signal(peer, data, out);
                     return;
@@ -1356,6 +1495,8 @@ impl RoomSession {
                 self.link_ui(peer, LinkState::Reconnecting, out);
                 if Some(peer) == self.host_link {
                     self.set_phase(Phase::Reconnecting, out);
+                    let silent = i64::try_from(diag.silence_ms).unwrap_or(0) * 1000;
+                    self.host_went_silent(now - silent);
                 }
             }
             TransportEvent::Recovered { peer } => {
@@ -1371,6 +1512,7 @@ impl RoomSession {
                 let authed = l.authed();
                 self.link_ui(peer, st, out);
                 if Some(peer) == self.host_link && authed {
+                    self.host_back();
                     self.set_phase(Phase::InRoom, out);
                 }
             }
@@ -1408,10 +1550,16 @@ impl RoomSession {
                     return;
                 }
                 tracing::info!(link = peer, %reason, "link closed");
+                if self.standby_failed(peer, out) {
+                    return;
+                }
                 self.invite_link_closed(peer, out);
                 let was_host_link = Some(peer) == self.host_link;
                 self.close_link_now(peer, out);
-                if was_host_link
+                if was_host_link && self.awaiting_succession() {
+                    // Invite rooms: a successor takes over; wait for it (ADR 0016).
+                    self.host_went_silent(now);
+                } else if was_host_link
                     && self.ending.is_none()
                     && self.transfer.is_none()
                     && !self.peer.is_host()
@@ -1468,7 +1616,9 @@ impl RoomSession {
         l.info = Some(info);
         l.interrupted = false;
         l.auth_started = Some(now);
-        if is_host_link {
+        if l.standby.is_some() {
+            self.standby_open(peer, local, remote, out);
+        } else if is_host_link {
             let fps = Fingerprints {
                 member: local,
                 host: remote,
@@ -1553,7 +1703,7 @@ impl RoomSession {
                     tracing::warn!(link = peer, "room message before authentication dropped");
                     return;
                 }
-                let msg = match proto::decode(body) {
+                let (term, msg) = match proto::decode_term(body) {
                     Ok(m) => m,
                     // Another SyncWatch version: the envelope version differs, so neither side
                     // can read the other's Hello or Reject. End with a clear reason instead of
@@ -1595,6 +1745,56 @@ impl RoomSession {
                         return;
                     }
                 };
+                // Succession (ADR 0016): standby links, the old host's link, relayed signals.
+                let Some(l) = self.links.get(&peer) else {
+                    return;
+                };
+                if l.stale_host {
+                    self.stale_frame(clock.mono_us, peer, term, out);
+                    return;
+                }
+                if l.standby.is_some() {
+                    self.standby_frame(clock, peer, term, msg, out);
+                    return;
+                }
+                let member = l.member;
+                match msg {
+                    Message::Standby {
+                        peer: other,
+                        signal,
+                    } => {
+                        if self.peer.is_host() {
+                            if let Some(from) = member {
+                                self.relay_standby(clock.mono_us, from, other, signal, out);
+                            }
+                        } else if Some(peer) == self.host_link {
+                            self.on_standby_signal(clock.mono_us, other, signal, out);
+                        }
+                        return;
+                    }
+                    Message::Fenced {
+                        term,
+                        host,
+                        identity,
+                        proof,
+                    } => {
+                        if self.peer.is_host() {
+                            self.on_fenced(member, term, host, identity, proof, out);
+                        }
+                        return;
+                    }
+                    Message::Takeover { .. } | Message::TakeoverAnswer { .. } => {
+                        tracing::info!(
+                            link = peer,
+                            "takeover message outside a standby link ignored"
+                        );
+                        return;
+                    }
+                    _ => {}
+                }
+                let Some(l) = self.links.get(&peer) else {
+                    return;
+                };
                 let from = if Some(peer) == self.host_link {
                     if let Message::Reject { reason } = &msg {
                         let r = match reason {
@@ -1635,6 +1835,7 @@ impl RoomSession {
         if let AuthMsg::HandoverSecret { password } = &msg {
             if is_host_link && self.links.get(&peer).is_some_and(Link::authed) {
                 self.handover_password = Some(password.clone());
+                self.room_secret = Some(password.clone());
             } else {
                 tracing::warn!(link = peer, "unexpected handover secret ignored");
             }
@@ -1667,6 +1868,9 @@ impl RoomSession {
     }
 
     fn on_host_step(&mut self, clock: Clock, peer: PeerId, step: HostStep, out: &mut Vec<Output>) {
+        if self.links.get(&peer).is_some_and(|l| l.standby.is_some()) {
+            return self.standby_host_step(peer, step, out);
+        }
         let now = clock.mono_us;
         match step {
             HostStep::Wait => {}
@@ -1787,6 +1991,9 @@ impl RoomSession {
     }
 
     fn on_member_step(&mut self, now: i64, peer: PeerId, step: MemberStep, out: &mut Vec<Output>) {
+        if self.links.get(&peer).is_some_and(|l| l.standby.is_some()) {
+            return self.standby_member_step(peer, step, out);
+        }
         match step {
             MemberStep::Wait => {}
             MemberStep::Send(v) => {
@@ -1954,11 +2161,26 @@ impl RoomSession {
             Action::Admit(id) => self.admit(clock.mono_us, &id, out),
             Action::Refuse(id) => self.refuse_or_remove(&id, false, out),
             Action::RemoveInvite(id) => self.refuse_or_remove(&id, true, out),
+            Action::HandOverAndLeave => {
+                if !self.peer.is_host() {
+                    return self.on_action(clock, Action::Leave, out);
+                }
+                if !self.hand_over(clock, None, true, out) {
+                    // Nobody to hand over to: the room simply closes.
+                    self.core(clock, Event::Ui(UiAction::CloseRoom), out);
+                }
+            }
+            Action::Ui(UiAction::MakeHost(m)) if self.is_manual() && self.peer.is_host() => {
+                // Invite rooms: only a successor with standby links can take the main role.
+                if !self.hand_over(clock, Some(m), false, out) {
+                    out.push(Output::Ui(RoomUi::Error(
+                        "Only the next host in line can take over right now.".into(),
+                    )));
+                }
+            }
             Action::Ui(UiAction::MakeHost(_)) if self.is_manual() => {
-                // Moving the host role needs every member to reach the new host: not possible
-                // without a signaling server yet (ADR 0014).
                 out.push(Output::Ui(RoomUi::Error(
-                    "Make host is not available in rooms joined with invites.".into(),
+                    "Only the main host can hand over the room.".into(),
                 )));
             }
             Action::Ui(UiAction::MakeHost(m)) if self.peer.is_host() => {
@@ -1979,7 +2201,7 @@ impl RoomSession {
                     },
                     out,
                 );
-                self.transfer_target = Some((link_id, sig));
+                self.transfer_target = Some((link_id, Some(sig)));
                 self.core(clock, Event::Ui(UiAction::MakeHost(m)), out);
             }
             Action::Ui(ui) => self.core(clock, Event::Ui(ui), out),
@@ -2011,6 +2233,10 @@ impl RoomSession {
             .map(|(id, _)| *id)
             .collect();
         for id in due {
+            if self.links.get(&id).is_some_and(|l| l.standby.is_some()) {
+                self.standby_failed(id, out);
+                continue;
+            }
             let was_host_link = Some(id) == self.host_link;
             if !was_host_link {
                 let pw = self.links.get(&id).is_some_and(|l| l.need_password);
@@ -2038,6 +2264,10 @@ impl RoomSession {
         self.flush_pending_left(clock, out);
         self.maybe_reconnect_after_transfer(now, out);
         self.maybe_claim_host(now, out);
+        self.succession_tick(clock, out);
+        if self.ended {
+            return;
+        }
         if let Some((t, reason)) = self.ending.clone()
             && now >= t
         {
@@ -2577,8 +2807,18 @@ impl RoomSession {
             .collect();
         for id in lost {
             if Some(id) == self.host_link {
-                self.lost_host(out);
-            } else {
+                if self.awaiting_succession() {
+                    let since = self
+                        .links
+                        .get(&id)
+                        .and_then(|l| l.lost_since)
+                        .unwrap_or(now);
+                    self.close_link_now(id, out);
+                    self.host_went_silent(since);
+                } else {
+                    self.lost_host(out);
+                }
+            } else if !self.standby_failed(id, out) {
                 self.close_link_now(id, out);
             }
         }
@@ -2632,6 +2872,9 @@ impl RoomSession {
     /// Manual invites: the connection could not be made. Host: the invite fails with a reason.
     /// Member: the attempt ends with the reason.
     fn connect_failed(&mut self, peer: PeerId, ice_failed: bool, out: &mut Vec<Output>) {
+        if self.standby_failed(peer, out) {
+            return;
+        }
         let is_host_link = Some(peer) == self.host_link;
         if is_host_link {
             let (Some(inv), Some(reply)) = (self.my_invite.as_ref(), self.my_reply.as_ref()) else {
