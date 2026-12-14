@@ -75,8 +75,7 @@
     ],
     "windows": {
       "webviewInstallMode": {
-        "type": "embedBootstrapper",
-        "silent": true
+        "type": "skip"
       },
       "wix": {
         "upgradeCode": "b04c9e7e-3415-4c46-8dcf-6b4e8ddd2472",

@@ -13,6 +13,9 @@
      cargo-about).
   3. Runs `tauri build --bundles msi` with a generated config overlay that adds those files as
      resources (per-user MSI template in src-tauri\wix, WebView2 bootstrapper embedded, ADR 0015).
+     The bootstrapper is the pinned copy in third_party\cache\webview2 (SHA-256 and Microsoft's
+     signature checked here); tauri-bundler's own WebView2 handling is off ("skip"), so the build
+     downloads nothing from Microsoft and stops if the bundler tries to.
      Before that it builds the install-folder custom action DLL (crates/msi-actions) into
      target\msi-actions (tauri-bundler installs every DLL found in target\release, so it must not
      be there) and writes a copy of the WiX template with the DLL's absolute path in place of
@@ -112,10 +115,29 @@ $caDll = Join-Path $caDir 'release\syncwatch_msi_actions.dll'
 if (-not (Test-Path $caDll)) { Write-Host "Missing $caDll" -ForegroundColor Red; exit 1 }
 # A workspace release build leaves a copy next to syncwatch.exe, and tauri-bundler would install it.
 Remove-Item (Join-Path $repo 'target\release\syncwatch_msi_actions.dll') -Force -ErrorAction SilentlyContinue
+# ---- WebView2 bootstrapper: the pinned local copy (third_party/pins.json), never a live download --
+$wvPin = (Get-Content (Join-Path $repo 'third_party\pins.json') -Raw | ConvertFrom-Json).downloads | Where-Object id -EQ 'webview2-bootstrapper'
+if (-not $wvPin) { Write-Host 'FAIL  third_party/pins.json has no webview2-bootstrapper entry' -ForegroundColor Red; exit 1 }
+$wvFile = Join-Path $cache $wvPin.to
+$wvHash = if (Test-Path $wvFile) { (Get-FileHash $wvFile -Algorithm SHA256).Hash } else { 'missing' }
+if ($wvHash -ne $wvPin.sha256.ToUpperInvariant()) {
+    Write-Host "FAIL  WebView2 bootstrapper $wvFile : SHA-256 $wvHash, pinned $($wvPin.sha256). Run scripts/fetch-third-party.ps1; if Microsoft's file changed, pin the new one deliberately." -ForegroundColor Red
+    exit 1
+}
+$wvSig = Get-AuthenticodeSignature $wvFile
+if ($wvSig.Status -ne 'Valid' -or $wvSig.SignerCertificate.Subject -notmatch [regex]::Escape($wvPin.authenticode_signer)) {
+    Write-Host "FAIL  WebView2 bootstrapper $wvFile : signature $($wvSig.Status), not a valid $($wvPin.authenticode_signer) signature" -ForegroundColor Red
+    exit 1
+}
+Write-Host "OK    WebView2 bootstrapper: pinned SHA-256 and Microsoft signature ($wvFile)"
+
 $wxsTemplate = Get-Content (Join-Path $repo 'apps\desktop\src-tauri\wix\main.wxs') -Raw
-if (-not $wxsTemplate.Contains('$(env.SYNCWATCH_MSI_ACTIONS)')) { Write-Host 'main.wxs: no $(env.SYNCWATCH_MSI_ACTIONS) to fill in' -ForegroundColor Red; exit 1 }
+foreach ($ph in '$(env.SYNCWATCH_MSI_ACTIONS)', '$(env.SYNCWATCH_WEBVIEW2_BOOTSTRAPPER)') {
+    if (-not $wxsTemplate.Contains($ph)) { Write-Host "main.wxs: no $ph to fill in" -ForegroundColor Red; exit 1 }
+}
 $wxsPath = Join-Path $caDir 'main.wxs'
-[IO.File]::WriteAllText($wxsPath, $wxsTemplate.Replace('$(env.SYNCWATCH_MSI_ACTIONS)', $caDll), [Text.UTF8Encoding]::new($false))
+$wxsFilled = $wxsTemplate.Replace('$(env.SYNCWATCH_MSI_ACTIONS)', $caDll).Replace('$(env.SYNCWATCH_WEBVIEW2_BOOTSTRAPPER)', $wvFile)
+[IO.File]::WriteAllText($wxsPath, $wxsFilled, [Text.UTF8Encoding]::new($false))
 
 # ---- tauri build -----------------------------------------------------------------------------
 $resources = [ordered]@{}
@@ -135,6 +157,9 @@ try {
 } finally {
     Remove-Item Env:SYNCWATCH_TEST_BUILD, Env:VITE_SYNCWATCH_TEST_BUILD -ErrorAction SilentlyContinue
 }
+# The bundler must not have fetched anything from Microsoft (webviewInstallMode "skip").
+$dlLines = @(Select-String -Path (Join-Path $logs 'tauri-build.log') -Pattern 'Downloading\s+https?://\S*(microsoft|LinkId)' | ForEach-Object Line)
+if ($dlLines.Count) { $dlLines | ForEach-Object { "    $_" }; Write-Host 'FAIL  tauri-bundler downloaded from Microsoft during the build (expected the pinned bootstrapper only)' -ForegroundColor Red; exit 1 }
 
 $msiDir = Join-Path $repo 'target\release\bundle\msi'
 $built = Get-ChildItem $msiDir -Filter "*_${version}_x64_*.msi" | Sort-Object LastWriteTime -Descending | Select-Object -First 1

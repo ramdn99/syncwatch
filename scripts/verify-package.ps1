@@ -58,8 +58,9 @@ try {
     $words = $si.GetType().InvokeMember('Property', 'GetProperty', $null, $si, 15)
     Result (($words -band 8) -eq 8) "no administrator rights requested (word count $words, limited privileges)"
     # WebView2 (ADR 0015, revised 2026-12-14): the Evergreen BOOTSTRAPPER is embedded (about
-    # 1.8 MB; it runs only when no WebView2 runtime is registered, and then downloads it), checked
-    # for Microsoft's signature. The 280 MB offline installer must not be in the package.
+    # 1.9 MB; it runs only when no WebView2 runtime is registered, and then downloads it). The
+    # bytes inside the MSI are read out and must be the pinned file (third_party/pins.json) with a
+    # valid Microsoft signature. The 280 MB offline installer must not be in the package.
     $binary = {
         param([string]$name)
         $v = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @("SELECT Name, Data FROM Binary WHERE Name='$name'"))
@@ -69,16 +70,21 @@ try {
     $r = & $binary 'MicrosoftEdgeWebview2Setup.exe'
     if ($r) {
         $size = $r.GetType().InvokeMember('DataSize', 'GetProperty', $null, $r, 2)
-        # The bundler embeds the file it downloaded into target\release\wix: same size, and
-        # signed by Microsoft.
-        $src = Get-ChildItem (Join-Path $repo 'target\release\wix') -Recurse -Filter 'MicrosoftEdgeWebview2Setup*.exe' -ErrorAction SilentlyContinue | Where-Object Length -EQ $size | Select-Object -First 1
-        $sig = if ($src) { Get-AuthenticodeSignature $src.FullName } else { $null }
-        $ok = $src -and $src.Length -eq $size -and $size -lt 5MB -and $sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -match 'O=Microsoft Corporation'
-        Result $ok "WebView2 bootstrapper embedded ($([math]::Round($size / 1MB, 1)) MB), the same file is signed by Microsoft ($($sig.Status))"
+        # ReadStream format 3 (msiReadStreamDirect) packs the raw bytes two per character.
+        $packed = [string]$r.GetType().InvokeMember('ReadStream', 'InvokeMethod', $null, $r, @(2, $size, 3))
+        $bytes = [byte[]]::new($size)
+        [Buffer]::BlockCopy($packed.ToCharArray(), 0, $bytes, 0, $size)
+        $wvOut = Join-Path $work 'MicrosoftEdgeWebview2Setup.exe'
+        [IO.File]::WriteAllBytes($wvOut, $bytes)
+        $wvPin = (Get-Content (Join-Path $repo 'third_party\pins.json') -Raw | ConvertFrom-Json).downloads | Where-Object id -EQ 'webview2-bootstrapper'
+        $wvHash = (Get-FileHash $wvOut -Algorithm SHA256).Hash
+        Result ($wvPin -and $wvHash -eq $wvPin.sha256.ToUpperInvariant()) "WebView2 bootstrapper embedded ($([math]::Round($size / 1MB, 1)) MB) is the pinned file (SHA-256 $wvHash)"
+        $sig = Get-AuthenticodeSignature $wvOut
+        Result ($sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -match 'O=Microsoft Corporation') "the embedded WebView2 bootstrapper is signed by Microsoft ($($sig.Status))"
     } else {
         Result $false 'WebView2 bootstrapper embedded'
     }
-    Result (-not (& $binary 'MicrosoftEdgeWebView2RuntimeInstaller.exe')) 'no WebView2 offline installer in the MSI (embedBootstrapper, ADR 0015)'
+    Result (-not (& $binary 'MicrosoftEdgeWebView2RuntimeInstaller.exe')) 'no WebView2 offline installer in the MSI (ADR 0015)'
     # The install folder rule (ADR 0015, 2026-12-14): the custom action DLL from crates/msi-actions,
     # run by the folder dialog and before the directories are resolved in both sequences.
     $rows = {

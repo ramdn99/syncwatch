@@ -41,6 +41,16 @@
         { "from": "SpaceGrotesk-2.0.0/OFL.txt", "to": "licenses/SpaceGrotesk-OFL.txt", "sha256": "564CE565C371C5E5BBF286006565A7C9AA55A9F56E7CA58D56E05D649DD61A72" }
       ]
     },
+    {
+      "id": "webview2-bootstrapper",
+      "$comment": "The Evergreen WebView2 bootstrapper embedded in the MSI (ADR 0015). go.microsoft.com/fwlink/p/?LinkId=2124703 points to the newest one and changes; this is the versioned file it redirected to on 2026-12-14 (version 1.3.327.25). build-release.ps1 embeds this copy; tauri-bundler downloads nothing.",
+      "url": "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/6bc1cc9e-830a-4e02-b84e-12837808139d/MicrosoftEdgeWebview2Setup.exe",
+      "sha256": "AA0D34BC63AE42C4F6164C2EE6ECFDF573004A2D073234EF23394A8D8ADA2577",
+      "kind": "file",
+      "to": "webview2/MicrosoftEdgeWebview2Setup.exe",
+      "license": "Microsoft WebView2 distribution terms (redistributable)",
+      "authenticode_signer": "O=Microsoft Corporation"
+    },
     { "id": "inter", "url": "https://raw.githubusercontent.com/rsms/inter/v4.1/docs/font-files/InterVariable.woff2", "sha256": "693B77D4F32EE9B8BFC995589B5FAD5E99ADF2832738661F5402F9978429A8E3", "kind": "file", "to": "fonts/InterVariable.woff2", "license": "OFL-1.1" },
     { "id": "inter-license", "url": "https://raw.githubusercontent.com/rsms/inter/v4.1/LICENSE.txt", "sha256": "262481E844521B326F5ECD053E59B98C8B2DA78C8EE1BDBB6E8174305E54935A", "kind": "file", "to": "licenses/Inter-OFL.txt", "license": "OFL-1.1" },
     { "id": "noto-sans-regular", "url": "https://raw.githubusercontent.com/notofonts/notofonts.github.io/28b15b4b43b7bed62b5cf6e6b0b5ff5846270535/fonts/NotoSans/hinted/ttf/NotoSans-Regular.ttf", "sha256": "478C558EA716033CD60C03438F628DFA75694DCF6B5F6D505A2F05FD2B4F3823", "kind": "file", "to": "fonts/NotoSans-Regular.ttf", "license": "OFL-1.1" },

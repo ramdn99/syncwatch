@@ -98,8 +98,8 @@ DLL into `target\msi-actions`, deletes any copy from `target\release`, and write
 
 ### WebView2: bootstrapper embedded (revised 2026-12-14)
 
-- `webviewInstallMode: embedBootstrapper` embeds Microsoft's Evergreen bootstrapper
-  (`MicrosoftEdgeWebview2Setup.exe`, 1.9 MB). The MSI runs it only when no WebView2 runtime is
+- The MSI embeds Microsoft's Evergreen bootstrapper (`MicrosoftEdgeWebview2Setup.exe`,
+  1.9 MB). The MSI runs it only when no WebView2 runtime is
   registered (`NOT(REMOVE OR INSTALLED_WEBVIEW2_VERSION)`, deferred, as the installing user);
   it then downloads and installs the runtime, so that case needs internet.
 - **Why:** Windows 11 always has WebView2, and Windows 10 gets it through Windows Update, so
@@ -113,9 +113,37 @@ DLL into `target\msi-actions`, deletes any copy from `target\release`, and write
   rest is libmpv (116 MB uncompressed) and syncwatch.exe (24 MB).
 - **Cost:** a Windows 10 PC without WebView2 and without internet cannot finish the install.
   SyncWatch needs internet for rooms anyway.
-- **Not pinned by hash:** Microsoft's link always serves the current bootstrapper.
-  `verify-package.ps1` checks that the embedded file is the one the bundler downloaded, smaller
-  than 5 MB and signed by Microsoft (Authenticode), and that no offline installer is embedded.
+- **Pinned, no download at build time (2026-12-14, later the same day):** at first
+  `webviewInstallMode: embedBootstrapper` let tauri-bundler fetch the bootstrapper. Release dry
+  run 1 then failed: `failed to bundle project: timeout: global`. tauri-bundler 2.10.3 (CLI
+  2.12.3):
+  - deletes `target\release\wix\x64` at the start of every MSI build;
+  - then downloads `https://go.microsoft.com/fwlink/p/?LinkId=2124703` into it, with no hash
+    or signature check;
+  - has no option for a local file.
+
+  So no cache survives a build. Now:
+  - `webviewInstallMode` is `skip`, so the bundler does nothing for WebView2;
+  - our template embeds the bootstrapper itself (the same Binary and `InvokeBootstrapper`
+    action, `/silent /install`) from `$(env.SYNCWATCH_WEBVIEW2_BOOTSTRAPPER)`;
+  - `build-release.ps1` fills in that path after checking the file's SHA-256 against the pin
+    and its Microsoft signature, and fails if the bundler's log shows a download from Microsoft.
+
+  The pin in `third_party/pins.json` is the versioned file the link redirected to on
+  2026-12-14:
+  - `.../filestreamingservice/files/6bc1cc9e-830a-4e02-b84e-12837808139d/MicrosoftEdgeWebview2Setup.exe`;
+  - version 1.3.327.25, SHA-256 `AA0D34BC...2577`;
+  - the same bytes as in the MSIs built earlier that day.
+
+  `fetch-third-party.ps1` downloads it into `third_party\cache\webview2` (git-ignored) and
+  checks the hash and the signature.
+
+  `verify-package.ps1` reads the embedded bytes out of the MSI's Binary table and checks the
+  pinned SHA-256 and Microsoft's Authenticode signature on exactly those bytes. It also checks
+  that no offline installer is embedded.
+
+  The bootstrapper downloads the newest runtime when it runs, so an older bootstrapper is fine.
+  To move to a newer one, pin it deliberately (URL and SHA-256).
 - **Before:** `offlineInstaller` (no internet needed, 205-295 MB).
 
 ### Upgrades

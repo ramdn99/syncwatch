@@ -418,8 +418,9 @@ pwsh -NoProfile -File scripts/build-release.ps1
 ```
 
 This is the only supported release build (ADR 0015). It writes `dist\release\<version>\`:
-- `SyncWatch-<version>-x64.msi`: per-user, no administrator rights, with the WebView2 offline
-  installer embedded;
+- `SyncWatch-<version>-x64.msi`: per-user, no administrator rights, with the WebView2
+  bootstrapper embedded: the pinned copy from `third_party\cache\webview2`
+  (`fetch-third-party.ps1`). The build downloads nothing from Microsoft;
 - `SyncWatch-Portable-<version>-x64.zip`: an extra artifact, not attached to releases;
 - `SHA256SUMS`;
 - `logs\`: the full output of every step, kept when a step fails.
@@ -433,7 +434,8 @@ pwsh -NoProfile -File scripts/verify-package.ps1 -Dir dist\release\<version>
 The check covers:
 - the files in the MSI and the zip (unpacked; nothing is installed);
 - the per-user properties and the fixed UpgradeCode;
-- that the embedded WebView2 bootstrapper carries Microsoft's signature;
+- that the embedded WebView2 bootstrapper (read out of the MSI) is the pinned file and carries
+  Microsoft's signature;
 - the install folder custom action (crates/msi-actions, embedded, never installed), its
   sequence positions and dialog events (ADR 0015);
 - imports, the TLS tree and the real Metered values (never shown);

@@ -1,13 +1,15 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-  Downloads and verifies the pinned third-party artifacts (fonts, Vulkan loader)
-  and checks the developer's existing libmpv READ-ONLY.
+  Downloads and verifies the pinned third-party artifacts (fonts, Vulkan loader, the WebView2
+  bootstrapper) and checks the developer's existing libmpv READ-ONLY.
 
 .DESCRIPTION
   - Every URL and SHA-256 comes from third_party/pins.json.
   - Downloads go to third_party/cache/downloads; extracted files go to
-    third_party/cache/{vulkan,fonts,licenses}. All of it is git-ignored.
+    third_party/cache/{vulkan,fonts,licenses,webview2}. All of it is git-ignored.
+  - Files with an "authenticode_signer" must also carry a valid Authenticode signature from
+    that signer (the Vulkan loader, the WebView2 bootstrapper).
   - Fonts are mirrored to apps/desktop/public/fonts (git-ignored) for the UI build.
   - Idempotent: files already present with the right hash are not downloaded again.
   - LIBMPV_DIR (default D:\libs\mpv) is only read, never written.
@@ -59,7 +61,14 @@ foreach ($d in $pins.downloads) {
         $dest = Join-Path $cache $d.to
         New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
         if (Get-Pinned $d.url $d.sha256 $dest) { Write-Host "OK    $($d.id) -> third_party/cache/$($d.to)" }
-        else { $failed = $true }
+        else { $failed = $true; continue }
+        if ($d.PSObject.Properties.Name -contains 'authenticode_signer') {
+            $sig = Get-AuthenticodeSignature $dest
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch [regex]::Escape($d.authenticode_signer)) {
+                Write-Host "FAIL  $($d.to): Authenticode signature is not a valid '$($d.authenticode_signer)' signature ($($sig.Status))" -ForegroundColor Red
+                $failed = $true
+            } else { Write-Host "OK    $($d.to) signed by $($d.authenticode_signer)" }
+        }
         continue
     }
     # zip: verify the archive, then extract only the listed members and verify each.
