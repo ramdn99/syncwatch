@@ -10,7 +10,7 @@
     update\SyncWatch-0.0.2-x64.msi test build 0.0.2, the "update"
     update\latest.json(.sig)       signed manifest pointing to http://127.0.0.1:8765/
     test-updater.key.pub           the throwaway PUBLIC key (the private key is deleted)
-    serve-update.ps1, auto-test.ps1
+    serve-update.ps1, auto-test.ps1, ui-folder-test.ps1 (auto-test.ps1 step 7: the folder dialog)
     room-test.ps1, media\         the two-instance room test (auto-test.ps1 step 4b) and its
                                    generated media (scripts/dev/make-test-media.ps1; never
                                    D:\media\test.mkv)
@@ -80,7 +80,7 @@ try {
     Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $keyDir -ErrorAction SilentlyContinue
 }
-Copy-Item scripts\sandbox\serve-update.ps1, scripts\sandbox\auto-test.ps1, scripts\sandbox\room-test.ps1 $box
+Copy-Item scripts\sandbox\serve-update.ps1, scripts\sandbox\auto-test.ps1, scripts\sandbox\room-test.ps1, scripts\sandbox\ui-folder-test.ps1 $box
 $media = Join-Path ([IO.Path]::GetTempPath()) 'syncwatch-media'
 if (-not (Test-Path (Join-Path $media 'long.mkv'))) { pwsh -NoProfile -File scripts/dev/make-test-media.ps1 | Out-Host }
 New-Item -ItemType Directory -Force (Join-Path $box 'media') | Out-Null

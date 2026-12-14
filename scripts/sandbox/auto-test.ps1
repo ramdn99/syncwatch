@@ -14,6 +14,12 @@
     4. Reinstall 0.0.2: the kept data is used again (same identity).
     5. Uninstall WITH REMOVEUSERDATA=1: the program, the data folder and the Credential Manager
        entries go.
+    6. Custom install folders, silent (the install folder rule, ADR 0015): refused folders
+       (Program Files, Windows, C:\, a network path, the data folder) fail with the message; a
+       chosen folder gets a SyncWatch folder inside it; the in-app update and a repair stay
+       there; both uninstall modes remove only the installer's files; a folder already named
+       syncwatch\ is used as is.
+    7. The folder dialog itself, through UI Automation (ui-folder-test.ps1).
   Source of truth for "installed": the Windows Installer API (RelatedProducts of SyncWatch's
   fixed UpgradeCode, ProductInfo, ProductsEx context), not a guessed registry key. The
   Uninstall registry keys (HKCU, HKLM 64-bit, HKLM 32-bit) and the per-user Installer data are
@@ -71,6 +77,8 @@ function Get-AppEntries {
     }
     $n
 }
+# The folder the MSI remembers for updates, repairs and uninstalls (per user).
+function Get-RegInstallDir { (Get-ItemProperty 'HKCU:\Software\SyncWatch\SyncWatch' -ErrorAction SilentlyContinue).InstallDir }
 function Get-Creds { @((cmdkey /list) | Where-Object { $_ -match $credPattern } | ForEach-Object { $_.Trim() }) }
 function Get-AppProcs { @(Get-Process syncwatch -ErrorAction SilentlyContinue) }
 
@@ -117,6 +125,58 @@ $wv = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\
 Log "INFO  WebView2 runtime before install: $(if ($wv) { $wv.pv } else { 'not found' })"
 Log "INFO  system vulkan-1.dll: $(Test-Path "$env:SystemRoot\System32\vulkan-1.dll")"
 Dump 'before install'
+
+# The in-app update: SyncWatch 0.0.1 at $exePath checks the local update server (signed 0.0.2),
+# downloads, verifies and installs it like "Update now" + "Restart to update"; the MSI's major
+# upgrade replaces 0.0.1 IN THE SAME FOLDER and starts SyncWatch again. Returns the products.
+function Test-InAppUpdate([string]$exePath, [string]$logName) {
+    $env:SYNCWATCH_DEV_UPDATE_URL = 'http://127.0.0.1:8765/'
+    $env:SYNCWATCH_DEV_UPDATE_PUBKEY = (Get-Content (Join-Path $src 'test-updater.key.pub') -Raw).Trim()
+    $env:SYNCWATCH_TEST_AUTO_UPDATE = '1'
+    $env:SYNCWATCH_TEST_MSI_LOG = "$out\$logName"
+    $servedBefore = @(Get-Content "$out\server.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match '200 GET /SyncWatch-0.0.2-x64.msi' }).Count
+    $t0 = Get-Date
+    $old = Start-Process $exePath -PassThru
+    Remove-Item Env:SYNCWATCH_TEST_AUTO_UPDATE, Env:SYNCWATCH_TEST_MSI_LOG, Env:SYNCWATCH_DEV_UPDATE_URL, Env:SYNCWATCH_DEV_UPDATE_PUBKEY
+    Check ($null -ne $old) "SyncWatch 0.0.1 starts (pid $($old.Id))"
+    # a) the old app quits to install the update
+    $deadline = (Get-Date).AddMinutes(3)
+    while (-not $old.HasExited -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+    $tQuit = Get-Date
+    Check $old.HasExited ("0.0.1 quit to install the update after {0:N0} s" -f ($tQuit - $t0).TotalSeconds)
+    # b) Windows Installer reports 0.0.2 only; c) a new SyncWatch process starts
+    $deadline = (Get-Date).AddMinutes(10)
+    $tMsi = $null; $new = $null
+    while ((Get-Date) -lt $deadline) {
+        $ps = @(Get-Products)
+        if (-not $tMsi -and $ps.Count -eq 1 -and (Get-Info $ps[0] 'VersionString') -eq '0.0.2') { $tMsi = Get-Date }
+        $new = Get-AppProcs | Where-Object { $_.Id -ne $old.Id -and $_.Path -eq $exePath } | Select-Object -First 1
+        if ($tMsi -and $new) { break }
+        Start-Sleep -Milliseconds 500
+    }
+    $tNew = Get-Date
+    Dump 'after the update'
+    Check ($null -ne $tMsi) ("Windows Installer reports 0.0.2 {0:N0} s after 0.0.1 quit" -f $(if ($tMsi) { ($tMsi - $tQuit).TotalSeconds } else { -1 }))
+    $prods = @(Get-Products)
+    Check ($prods.Count -eq 1) "exactly one SyncWatch product after the major upgrade (0.0.1 replaced; $($prods.Count) found)"
+    Check ((Get-AppEntries) -eq 1) "exactly one SyncWatch entry in the Apps list after the update ($(Get-AppEntries))"
+    Check ($null -ne $new) ("SyncWatch started again after the update (relaunch {0:N0} s after 0.0.1 quit)" -f ($tNew - $tQuit).TotalSeconds)
+    if ($new) {
+        $w = Get-CimInstance Win32_Process -Filter "ProcessId=$($new.Id)"
+        $par = Get-CimInstance Win32_Process -Filter "ProcessId=$($w.ParentProcessId)" -ErrorAction SilentlyContinue
+        $own = Invoke-CimMethod -InputObject $w -MethodName GetOwner
+        Log ("INFO  relaunched pid {0}, owner {1}\{2}, parent {3} ({4})" -f $new.Id, $own.Domain, $own.User, $(if ($par) { $par.Name } else { 'exited' }), $w.ParentProcessId)
+        Check ($own.User -eq $env:USERNAME) 'the relaunched app runs as the signed-in user'
+    }
+    $fv = (Get-Item $exePath -ErrorAction SilentlyContinue).VersionInfo.ProductVersion
+    Check ("$fv" -like '0.0.2*') "the installed syncwatch.exe is 0.0.2 ($fv)"
+    $served = Get-Content "$out\server.log" -ErrorAction SilentlyContinue
+    Check (@($served | Where-Object { $_ -match '200 GET /SyncWatch-0.0.2-x64.msi' }).Count -gt $servedBefore) 'the update was downloaded from the local server'
+    $up = Get-Content "$out\$logName" -Encoding Unicode -ErrorAction SilentlyContinue
+    Check (@($up | Where-Object { $_ -match 'Action start .*LaunchApplication' }).Count -ge 1) 'the upgrade log shows the MSI starting SyncWatch (LaunchApplication)'
+    Check (@($up | Where-Object { $_ -match 'Product Version: 0\.0\.2.*(success|status): 0' }).Count -ge 1) 'the upgrade log shows 0.0.2 installed with status 0'
+    $prods
+}
 
 # 1. install 0.0.1 ---------------------------------------------------------------------------
 Log ''
@@ -180,52 +240,10 @@ Check (@(Get-Products).Count -eq 1) "this user's 0.0.1 is unaffected by the stan
 # 2. update to 0.0.2 through the app ----------------------------------------------------------------
 Log ''
 Log '--- 2. update 0.0.1 -> 0.0.2 through the app'
-$server = Start-Process powershell.exe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$src\serve-update.ps1`"", '-Dir', "`"$src\update`"", '-Port', '8765', '-Minutes', '20' -PassThru -RedirectStandardOutput "$out\server.log"
+$server = Start-Process powershell.exe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$src\serve-update.ps1`"", '-Dir', "`"$src\update`"", '-Port', '8765', '-Minutes', '60' -PassThru -RedirectStandardOutput "$out\server.log"
 Start-Sleep -Seconds 2
-$env:SYNCWATCH_DEV_UPDATE_URL = 'http://127.0.0.1:8765/'
-$env:SYNCWATCH_DEV_UPDATE_PUBKEY = (Get-Content (Join-Path $src 'test-updater.key.pub') -Raw).Trim()
-$env:SYNCWATCH_TEST_AUTO_UPDATE = '1'
-$env:SYNCWATCH_TEST_MSI_LOG = "$out\upgrade-0.0.2.log"
-$t0 = Get-Date
-$old = Start-Process $exe -PassThru
-Remove-Item Env:SYNCWATCH_TEST_AUTO_UPDATE, Env:SYNCWATCH_TEST_MSI_LOG, Env:SYNCWATCH_DEV_UPDATE_URL, Env:SYNCWATCH_DEV_UPDATE_PUBKEY
-Check ($null -ne $old) "SyncWatch 0.0.1 starts (pid $($old.Id))"
-# a) the old app quits to install the update
-$deadline = (Get-Date).AddMinutes(3)
-while (-not $old.HasExited -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
-$tQuit = Get-Date
-Check $old.HasExited ("0.0.1 quit to install the update after {0:N0} s" -f ($tQuit - $t0).TotalSeconds)
-# b) Windows Installer reports 0.0.2 only; c) a new SyncWatch process starts
-$deadline = (Get-Date).AddMinutes(10)
-$tMsi = $null; $new = $null
-while ((Get-Date) -lt $deadline) {
-    $ps = @(Get-Products)
-    if (-not $tMsi -and $ps.Count -eq 1 -and (Get-Info $ps[0] 'VersionString') -eq '0.0.2') { $tMsi = Get-Date }
-    $new = Get-AppProcs | Where-Object { $_.Id -ne $old.Id -and $_.Path -eq $exe } | Select-Object -First 1
-    if ($tMsi -and $new) { break }
-    Start-Sleep -Milliseconds 500
-}
-$tNew = Get-Date
-Dump 'after the update'
-Check ($null -ne $tMsi) ("Windows Installer reports 0.0.2 {0:N0} s after 0.0.1 quit" -f $(if ($tMsi) { ($tMsi - $tQuit).TotalSeconds } else { -1 }))
-$prods = @(Get-Products)
-Check ($prods.Count -eq 1) "exactly one SyncWatch product after the major upgrade (0.0.1 replaced; $($prods.Count) found)"
-Check ((Get-AppEntries) -eq 1) "exactly one SyncWatch entry in the Apps list after the update ($(Get-AppEntries))"
-Check ($null -ne $new) ("SyncWatch started again after the update (relaunch {0:N0} s after 0.0.1 quit)" -f ($tNew - $tQuit).TotalSeconds)
-if ($new) {
-    $w = Get-CimInstance Win32_Process -Filter "ProcessId=$($new.Id)"
-    $par = Get-CimInstance Win32_Process -Filter "ProcessId=$($w.ParentProcessId)" -ErrorAction SilentlyContinue
-    $own = Invoke-CimMethod -InputObject $w -MethodName GetOwner
-    Log ("INFO  relaunched pid {0}, owner {1}\{2}, parent {3} ({4})" -f $new.Id, $own.Domain, $own.User, $(if ($par) { $par.Name } else { 'exited' }), $w.ParentProcessId)
-    Check ($own.User -eq $env:USERNAME) 'the relaunched app runs as the signed-in user'
-}
-$fv = (Get-Item $exe -ErrorAction SilentlyContinue).VersionInfo.ProductVersion
-Check ("$fv" -like '0.0.2*') "the installed syncwatch.exe is 0.0.2 ($fv)"
-$served = Get-Content "$out\server.log" -ErrorAction SilentlyContinue
-Check (@($served | Where-Object { $_ -match '200 GET /SyncWatch-0.0.2-x64.msi' }).Count -ge 1) 'the update was downloaded from the local server'
-$up = Get-Content "$out\upgrade-0.0.2.log" -Encoding Unicode -ErrorAction SilentlyContinue
-Check (@($up | Where-Object { $_ -match 'Action start .*LaunchApplication' }).Count -ge 1) 'the upgrade log shows the MSI starting SyncWatch (LaunchApplication)'
-Check (@($up | Where-Object { $_ -match 'Product Version: 0\.0\.2.*(success|status): 0' }).Count -ge 1) 'the upgrade log shows 0.0.2 installed with status 0'
+$prods = @(Test-InAppUpdate $exe 'upgrade-0.0.2.log')
+Check ((Get-RegInstallDir) -eq "$install\") "the default folder is remembered per user (HKCU InstallDir = $(Get-RegInstallDir))"
 Check (Test-Path $data) 'the data folder exists'
 $credsBefore = Get-Creds
 Check ($credsBefore.Count -ge 1) "SyncWatch has a Credential Manager entry (identity): $($credsBefore -join '; ')"
@@ -314,6 +332,110 @@ if ($rep) {
 }
 Log "INFO  left in Programs: $(if (Test-Path $install) { (Get-ChildItem $install -Recurse -Force | ForEach-Object FullName) -join ', ' } else { 'nothing' })"
 Log "INFO  SyncWatch processes left: $((Get-AppProcs).Count)"
+
+# 6. custom install folders, silent (ADR 0015: the install folder rule) ------------------------------
+Log ''
+Log '--- 6. custom install folders (silent): refused folders, a chosen folder, update, repair, both uninstall modes'
+# 6a. refused: the install fails with the message (exit 1603), nothing is installed or created.
+foreach ($case in @(
+        @('C:\Program Files', 'ProgramFiles', 'C:\Program Files\SyncWatch'),
+        @($env:SystemRoot, 'WindowsFolder', "$env:SystemRoot\SyncWatch"),
+        @('C:\', 'SystemDriveRoot', 'C:\SyncWatch'),
+        @('\\localhost\C$\SwUnc', 'Network', 'C:\SwUnc'),
+        @($env:LOCALAPPDATA, 'DataFolder', $data))) {
+    $name = $case[1]
+    $code = Run-Msi @('/i', "`"$src\SyncWatch-0.0.1-x64.msi`"", '/qn', "INSTALLDIR=`"$($case[0])`"") "refused-$name.log"
+    $rl = Get-Content "$out\refused-$name.log" -Encoding Unicode -ErrorAction SilentlyContinue
+    $msg = @($rl | Where-Object { $_ -match "SyncWatch: install folder refused: .*\($name\)" })
+    if ($msg.Count) { Log "INFO  $($msg[0] -replace '^.*SyncWatch: ', '')" }
+    Check ($code -eq 1603 -and $msg.Count -ge 1 -and @(Get-Products).Count -eq 0 -and -not (Test-Path $case[2])) "INSTALLDIR=$($case[0]) is refused with the message ($name, exit $code); nothing installed, $($case[2]) not created"
+}
+
+# 6b. a chosen folder WITHOUT the name, which already holds the user's own file
+$apps = Join-Path $env:USERPROFILE 'SwApps'
+New-Item -ItemType Directory -Force $apps | Out-Null
+Set-Content (Join-Path $apps 'keep.txt') 'mine'
+$appsSw = Join-Path $apps 'SyncWatch'
+$code = Run-Msi @('/i', "`"$src\SyncWatch-0.0.1-x64.msi`"", '/qn', "INSTALLDIR=`"$apps`"") 'custom-install-0.0.1.log'
+Check ($code -eq 0) "install 0.0.1 silently with INSTALLDIR=$apps (exit $code)"
+Check (Test-Path "$appsSw\syncwatch.exe") "it went into $appsSw (a SyncWatch folder inside the chosen one)"
+Check (-not (Test-Path "$apps\syncwatch.exe") -and -not (Test-Path $exe)) 'nothing in the chosen folder itself or in the default folder'
+Check ((Get-RegInstallDir) -eq "$appsSw\") "the chosen folder is remembered per user (HKCU InstallDir = $(Get-RegInstallDir))"
+$pc = @(Get-Products)
+Check ($pc.Count -eq 1 -and (Get-Info $pc[0] 'InstallLocation') -eq "$appsSw\") "Windows Installer's InstallLocation is $(if ($pc.Count) { Get-Info $pc[0] 'InstallLocation' })"
+Dump 'after the custom install'
+
+# 6c. the in-app update stays in the chosen folder
+$pc = @(Test-InAppUpdate "$appsSw\syncwatch.exe" 'custom-upgrade-0.0.2.log')
+Check ((Get-Item "$appsSw\syncwatch.exe" -ErrorAction SilentlyContinue).VersionInfo.ProductVersion -like '0.0.2*' -and -not (Test-Path $exe) -and -not (Test-Path "$apps\syncwatch.exe")) "the update installed 0.0.2 in $appsSw and nowhere else"
+Check ((Get-RegInstallDir) -eq "$appsSw\") "the remembered folder is unchanged after the update ($(Get-RegInstallDir))"
+$cul = Get-Content "$out\custom-upgrade-0.0.2.log" -Encoding Unicode -ErrorAction SilentlyContinue
+$applied = @($cul | Where-Object { $_ -match 'SyncWatch: install folder: ' }) | Select-Object -First 1
+Log "INFO  update log: $($applied -replace '^.*SyncWatch: ', '')"
+Check ($applied -match [regex]::Escape("-> `"$appsSw\`"")) 'the update used the remembered folder (SwApplyFolder in the upgrade log)'
+
+# 6d. repair keeps the folder
+Start-Sleep -Seconds 5
+Stop-App
+$code = if ($pc.Count) { Run-Msi @('/fa', $pc[0], '/qn') 'custom-repair.log' } else { -1 }
+Check ($code -eq 0 -and (Test-Path "$appsSw\syncwatch.exe") -and -not (Test-Path $exe) -and @(Get-Products).Count -eq 1) "repair (msiexec /fa) keeps SyncWatch in $appsSw (exit $code)"
+
+# 6e. uninstall without REMOVEUSERDATA: the SyncWatch folder goes, the chosen folder and the user's file stay
+$credsBefore = Get-Creds
+$code = if ($pc.Count) { Run-Msi @('/x', $pc[0], '/qn') 'custom-uninstall-keep-data.log' } else { -1 }
+Start-Sleep -Seconds 2
+Dump 'after the custom uninstall without REMOVEUSERDATA'
+Check ($code -eq 0 -and @(Get-Products).Count -eq 0) "uninstall from the chosen folder (exit $code)"
+Check (-not (Test-Path $appsSw)) "$appsSw (created by the installer) is removed"
+Check ((Test-Path $apps) -and (Get-Content (Join-Path $apps 'keep.txt') -ErrorAction SilentlyContinue) -eq 'mine' -and @(Get-ChildItem $apps -Force).Count -eq 1) "$apps and the user's keep.txt are untouched"
+Check ((Test-Path $data) -and (Get-Creds).Count -eq $credsBefore.Count) 'the data folder and the Credential Manager entries are KEPT'
+
+# 6f. a chosen folder already named syncwatch (lower case, trailing backslash) with the user's own file
+$mine = Join-Path $env:USERPROFILE 'SwMine\syncwatch'
+New-Item -ItemType Directory -Force $mine | Out-Null
+Set-Content (Join-Path $mine 'notes.txt') 'mine'
+$code = Run-Msi @('/i', "`"$src\update\SyncWatch-0.0.2-x64.msi`"", '/qn', "INSTALLDIR=`"$mine\`"") 'custom-install-named.log'
+Check ($code -eq 0) "install 0.0.2 silently with INSTALLDIR=$mine\ (exit $code)"
+Check ((Test-Path "$mine\syncwatch.exe") -and -not (Test-Path "$mine\SyncWatch\syncwatch.exe")) "it went directly into $mine (no second SyncWatch folder)"
+Check ((Get-RegInstallDir) -eq "$mine\") "remembered: $(Get-RegInstallDir)"
+$app = Start-Process "$mine\syncwatch.exe" -PassThru
+Start-Sleep -Seconds 8
+Check (-not $app.HasExited) 'SyncWatch runs from that folder'
+Stop-App
+
+# 6g. uninstall WITH REMOVEUSERDATA=1: the program and the data go, the folder and the user's file stay
+Remove-CleanupReports
+$credsBefore = Get-Creds
+$pm = @(Get-Products) | Select-Object -First 1
+$code = if ($pm) { Run-Msi @('/x', $pm, '/qn', 'REMOVEUSERDATA=1') 'custom-uninstall-remove-data.log' } else { -1 }
+Start-Sleep -Seconds 2
+Dump 'after the custom uninstall with REMOVEUSERDATA=1'
+Check ($code -eq 0 -and @(Get-Products).Count -eq 0) "uninstall with REMOVEUSERDATA=1 (exit $code)"
+$left = @(Get-ChildItem $mine -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName.Substring($mine.Length + 1) })
+Check (-not (Test-Path "$mine\syncwatch.exe") -and ($left -join ',') -eq 'notes.txt') "only the user's notes.txt is left in $mine (left: $($left -join ', '))"
+Check (-not (Test-Path $data) -and (Get-Creds).Count -eq 0) "the data folder and the Credential Manager entries are removed (before: $($credsBefore.Count))"
+
+# 6h. a chosen folder that does not exist yet: the installer creates <folder>\SyncWatch and removes it again
+$new = Join-Path $env:USERPROFILE 'SwNew'
+$code = Run-Msi @('/i', "`"$src\update\SyncWatch-0.0.2-x64.msi`"", '/qn', "INSTALLDIR=`"$new`"") 'custom-install-new.log'
+Check ($code -eq 0 -and (Test-Path "$new\SyncWatch\syncwatch.exe")) "install into a new folder: $new\SyncWatch (exit $code)"
+$pn = @(Get-Products) | Select-Object -First 1
+$code = if ($pn) { Run-Msi @('/x', $pn, '/qn') 'custom-uninstall-new.log' } else { -1 }
+Check ($code -eq 0 -and -not (Test-Path "$new\SyncWatch")) "uninstall removes $new\SyncWatch (exit $code)"
+Log "INFO  the parent $new the installer also created: $(if (Test-Path $new) { 'left, ' + @(Get-ChildItem $new -Force).Count + ' items' } else { 'removed' })"
+Remove-Item $data -Recurse -Force -ErrorAction SilentlyContinue
+
+# 7. the folder dialog (UI Automation in the sandbox) -------------------------------------------------
+Log ''
+Log '--- 7. the folder dialog: default, typed folder, Program Files refused, named folder, Browse, install'
+$ut = powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$src\ui-folder-test.ps1" -Msi "$src\SyncWatch-0.0.1-x64.msi" -Out $out -Base $env:USERPROFILE 2>&1 | Out-String
+$ut -split "`r?`n" | Where-Object { $_ -match '^UITEST (PASS|FAIL) ' } | ForEach-Object {
+    $ok = $_ -match '^UITEST PASS '
+    Check $ok ('dialog: ' + ($_ -replace '^UITEST (PASS|FAIL) ', ''))
+}
+$m = [regex]::Match($ut, 'UITEST pass=(\d+) fail=(\d+)')
+Check ($m.Success -and [int]$m.Groups[1].Value -ge 12) "dialog test ran to the end ($(if ($m.Success) { $m.Value } else { 'no summary: ' + ($ut -split "`n" | Select-Object -Last 3) -join ' ' }))"
+Check (@(Get-Products).Count -eq 0) 'nothing left installed after the dialog test'
 
 if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force }
 Log ''

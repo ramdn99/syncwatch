@@ -65,7 +65,7 @@ Everything goes to `dist\sandbox`, which is mapped **read-only** into the sandbo
 The `.wsb` files contain absolute paths (`D:\dev\syncwatch\...`, because Windows Sandbox
 does not accept relative ones). Edit them if your repository is elsewhere.
 
-## Part 1: automated install, update and uninstall (about 5 minutes)
+## Part 1: automated install, update and uninstall (about 60 minutes)
 
 1. Double-click `scripts\sandbox-auto.wsb`. Don't touch the sandbox window while it runs.
 2. The sandbox runs `auto-test.ps1` at logon:
@@ -88,6 +88,29 @@ does not accept relative ones). Edit them if your repository is elsewhere.
    9. Uninstalls **with** `REMOVEUSERDATA=1`. Checks that the program, the data folder and the
       Credential Manager entries are gone, and that the cleanup ran as the signed-in user (it
       writes `SyncWatch-cleanup.log` in the user's temp folder).
+   10. (6) Custom install folders, silently (the install folder rule, ADR 0015):
+       - `INSTALLDIR` set to Program Files, `C:\Windows`, `C:\`, a network path
+         (`\\localhost\C$\...`) or `%LOCALAPPDATA%` (the data folder): each install fails with
+         exit 1603 and the message in its log; nothing is installed or created;
+       - `INSTALLDIR=<user>\SwApps` (an existing folder with the user's `keep.txt`): SyncWatch goes
+         into `SwApps\SyncWatch`, which is remembered in HKCU and is the InstallLocation;
+       - the in-app update to 0.0.2 and a repair (`msiexec /fa`) stay in that folder, with one
+         product and one Apps entry;
+       - uninstall without `REMOVEUSERDATA`: `SwApps\SyncWatch` goes, `SwApps` and `keep.txt`
+         stay, the data stays;
+       - `INSTALLDIR=<user>\SwMine\syncwatch\` (lower case, trailing backslash, an existing folder
+         with `notes.txt`): used as is, no second SyncWatch folder; uninstall with
+         `REMOVEUSERDATA=1` leaves only `notes.txt` and removes the data;
+       - a folder that does not exist yet: the installer creates `<folder>\SyncWatch` and the
+         uninstall removes it.
+   11. (7) The folder dialog itself (`ui-folder-test.ps1`, run inside the sandbox). MSI dialog
+       controls appear to UI Automation only as unnamed panes, so the script talks to them as
+       Win32 controls: it reads texts, clicks into the field, types, and clicks buttons. It
+       checks the default folder, a typed folder (the Ready page shows `<folder>\SyncWatch\`,
+       and Back shows it in the field), Program Files (the message, and the wizard stays on
+       the page), a folder named `syncwatch\`, and **Change...** (the field shows the final
+       folder at once). Then it installs from the dialog with the launch box cleared, checks
+       the files and the remembered folder, and uninstalls.
 
    "Installed" is read from the Windows Installer API, not from one registry key. A per-user
    MSI's Add/Remove Programs entry is under **HKLM** (`...\Uninstall\{ProductCode}`). Its
@@ -102,7 +125,20 @@ does not accept relative ones). Edit them if your repository is elsewhere.
 The real GitHub path (a published release updating to the next one) is step (e) of the
 release guide, after the first two real releases.
 
-### Results (2026-12-14): all passed
+### Results (2026-12-14, install folder rule): all 109 checks passed
+
+`dist\sandbox-results\auto-20261214-105357\`: test MSIs 0.0.1 and 0.0.2 (59.1 MB) built from
+601e7de. Steps 1-5 as before: install 124 s, update, room test with 35 checks, both uninstall
+modes. Step 6: 5 refused folders, then a chosen folder through install, update, repair and
+both uninstall modes, the named folder and a new folder. Step 7: 17 dialog checks.
+
+Two failures during development were in the test script, not the installer (debug runs, not
+kept):
+- it waited 90 s for the first page, but the package check alone takes 2 minutes;
+- it typed into the field without focusing it. The installer reads the field when it loses
+  the focus, so the script now clicks into the field first, as a user does.
+
+### Results (2026-12-14, WebView2 bootstrapper): all passed
 
 `dist\sandbox-results\auto-20261214-090419\`, test MSIs 0.0.1 and 0.0.2 built from 1a11059
 (WebView2 bootstrapper, 58.9 MB each): every check passed, including the four new ones
@@ -216,7 +252,7 @@ your PC and pasting it into the sandbox's Downloads folder. The original stays u
 
 | # | Check | How | Expected |
 |---|---|---|---|
-| 1 | Install | Run `release\SyncWatch-<v>-x64.msi` | SmartScreen may warn: More info, Run anyway. No UAC prompt. Installs to `%LOCALAPPDATA%\Programs\SyncWatch`; Start menu entry |
+| 1 | Install | Run `release\SyncWatch-<v>-x64.msi` | SmartScreen may warn: More info, Run anyway. No UAC prompt. The Destination Folder page shows `%LOCALAPPDATA%\Programs\SyncWatch\`; **Change...** to a folder such as `C:\Apps` shows `C:\Apps\SyncWatch\`; Program Files is refused with a message. Installs where the Ready page said; Start menu entry |
 | 2 | First launch | Start SyncWatch | Dark window, no white flash, the connection setup screen |
 | 3 | Metered setup | Paste your ICE servers or API key (your own account) | Test passes. Uses a little quota: keep it to one test |
 | 4 | Video without a GPU, bundled Vulkan | Close SyncWatch. In the sandbox's PowerShell: `$env:SYNCWATCH_FORCE_BUNDLED_VULKAN='1'; & "$env:LOCALAPPDATA\Programs\SyncWatch\syncwatch.exe"`. Open `test.mkv` | Plays (slowly, software rendering). The latest log in `%LOCALAPPDATA%\SyncWatch\logs` has `native libraries loaded vulkan=Bundled` |
