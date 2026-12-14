@@ -824,6 +824,29 @@ impl MemberAuth {
 mod tests {
     use super::*;
 
+    /// RFC 8032 section 7.1, test 1: signatures from a stored identity stay byte-identical across
+    /// builds (the auth transcript signatures depend on it; see tests/identity.rs).
+    #[test]
+    fn identity_signature_matches_rfc8032() {
+        let hex = |s: &str| -> Vec<u8> {
+            (0..s.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+                .collect()
+        };
+        let secret: [u8; 32] =
+            hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+                .try_into()
+                .unwrap();
+        let sig = IdentityKey::from_secret(secret).sign(b"");
+        assert_eq!(
+            sig,
+            hex(
+                "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+            )
+        );
+    }
+
     fn fps() -> Fingerprints {
         Fingerprints {
             member: "SHA-256 AA:01".into(),

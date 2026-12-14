@@ -3642,6 +3642,37 @@ async fn dev_invite_join(
 mod tests {
     use super::*;
 
+    /// An identity saved by an earlier build (the 32 secret bytes in the identity store; here the
+    /// portable DPAPI file, as every build has written it) loads to the same identity, and
+    /// loading does not replace it.
+    #[test]
+    fn an_identity_saved_by_an_earlier_build_still_loads() {
+        let root = std::env::temp_dir().join(format!("sw-identity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = AppPaths {
+            exe_dir: root.clone(),
+            root: root.clone(),
+            config: root.join("config"),
+            logs: root.join("logs"),
+            cache: root.join("cache"),
+            portable: true,
+        };
+        std::fs::create_dir_all(&paths.config).unwrap();
+        let earlier = IdentityKey::from_secret([0x5a; 32]);
+        DpapiFileStore {
+            path: paths.config.join("identity.dpapi"),
+        }
+        .save(&earlier.secret())
+        .unwrap();
+        assert_eq!(load_identity(&paths).public(), earlier.public());
+        assert_eq!(
+            load_identity(&paths).public(),
+            earlier.public(),
+            "not regenerated"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// The exact arguments object the UI passes to `invoke('room_action', ...)`.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]

@@ -21,7 +21,7 @@ Milestone 2 the sync-core machine (ADR 0003).
 ## Decisions
 
 ### Identity
-- An ed25519 key per install (ed25519-dalek 3.0.0; 2.2.0 until 2026-12-14) is created on first use. It is stored like the
+- An ed25519 key per install (ed25519-dalek 2.2.0) is created on first use. It is stored like the
   connection credentials: in Windows Credential Manager (account `identity-ed25519`), or in a DPAPI
   file in portable mode. The public key is the `Identity` that seats and bans are keyed by.
 - Debug builds with `SYNCWATCH_DEV_IDENTITY` get their own key, so two dev windows are two people.
@@ -47,7 +47,7 @@ Milestone 2 the sync-core machine (ADR 0003).
   - the SPAKE2 messages.
 
   Each side computes it from its own view of the connection.
-- **Password rooms.** SPAKE2 (spake2 0.5.0-pre.0 since 2026-12-14, same test vectors as 0.4.0; Ed25519 group, the identities as SPAKE2 identities)
+- **Password rooms.** SPAKE2 (spake2 0.4.0, Ed25519 group, the identities as SPAKE2 identities)
   gives the key. Both sides MAC the transcript with keys derived from it, and both sign the
   transcript with their identity key. A relay or signaling MITM terminates DTLS separately on
   each side, so the transcripts differ and the MACs fail even with the right password (tested).

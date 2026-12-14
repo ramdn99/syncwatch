@@ -3,4 +3,6 @@
 # ringbuf 0.4.8 via librqbit-utp 0.7.0: unreachable (u8-only ring buffer; uTP disabled, our
 # sessions listen TcpOnly). See deny.toml and docs/build-guide.md "Upgrading librqbit".
 # Re-checked 2026-11-14: still required (librqbit 9.1.0 -> librqbit-utp 0.7.0 -> ringbuf 0.4.x).
-ignore = ["RUSTSEC-2026-0293"]
+# curve25519-dalek 4.1.3 (RUSTSEC-2026-0620): AVX-512 backend compiled only on nightly rustc; we pin
+# stable (rust-toolchain.toml, guarded by a test). Reasons in deny.toml.
+ignore = ["RUSTSEC-2026-0293", "RUSTSEC-2026-0620"]
