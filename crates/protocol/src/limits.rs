@@ -36,7 +36,7 @@ pub fn member_limit(n: u8) -> u8 {
         .unwrap_or(MEMBER_LIMITS[0])
 }
 pub const MAX_MANIFEST_ENTRIES: usize = 32;
-/// Standby links (ADR 0016): two successors keep standby links while the room has at most
+/// Standby links (ADR 0017): two successors keep standby links while the room has at most
 /// this many members besides the host; above it only the first does.
 pub const STANDBY_TWO_UP_TO: usize = 7;
 /// Snapshot carries at most this many recent chat messages.

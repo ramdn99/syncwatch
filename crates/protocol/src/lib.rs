@@ -28,14 +28,16 @@ use serde::{Deserialize, Serialize};
 /// the session ends such a join with the reason "version" (crates/net, session tests
 /// `an_older_member_is_told_the_versions_differ`, `a_member_of_another_version_than_the_host_is_told_so`).
 /// 4 (Milestone 9): "wait for everyone" moves with the host role (HostHandover, SuccessionState).
-/// 5 (Milestone 9): the member limit (2 to 16), the succession term in every envelope, standby
-/// links to the successors and co-hosts (ADR 0016).
+/// 5 (Milestone 9): the member limit (2 to 16).
+/// 6: succession without a server: the term in every envelope, the line, standby links,
+/// takeover and fencing (ADR 0017).
+/// 7: co-hosts: host actions through the main host, staged files and metadata (ADR 0017).
 pub const PROTOCOL_VERSION: u16 = 7;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Envelope {
     pub version: u16,
-    /// The succession term (fencing token, ADR 0016) of the room as the sender knows it: 0 for
+    /// The succession term (fencing token, ADR 0017) of the room as the sender knows it: 0 for
     /// the room's first host, one more for every takeover. A host that sees a newer term is
     /// stale and steps down; a member answers an older host term with [`Message::Fenced`].
     pub term: u64,

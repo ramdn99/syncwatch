@@ -21,6 +21,7 @@ consequences. Newer ADRs may change older ones; the newer one says so.
 | [0014](0014-manual-invites.md) | Copy-and-paste invites instead of a signaling server (Metered Realtime Messaging findings recorded) | 9 |
 | [0015](0015-msi-installer.md) | Per-user MSI with everything bundled, offline WebView2, "remove my data" | 9 |
 | [0016](0016-updates-from-github.md) | Signed in-app updates from GitHub Releases | 9 |
+| [0017](0017-succession-standby-links-cohosts.md) | Succession without a server, standby links, co-hosts | 9 |
 
 Related documents:
 - [threat model](../threat-model.md);

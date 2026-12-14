@@ -151,7 +151,7 @@ pub struct MemberInfo {
     /// The main host.
     pub is_host: bool,
     /// A co-host: host powers except over the main host and other co-hosts (protocol 7,
-    /// ADR 0016).
+    /// ADR 0017).
     pub cohost: bool,
     pub permissions: Permissions,
     pub media: MediaStatus,
@@ -356,7 +356,7 @@ pub enum Command {
     RoomClosed,
     /// To everyone: the room's member limit changed (protocol 5).
     MemberLimit(u8),
-    /// To everyone: the line of succession, first = takes over first (protocol 6, ADR 0016).
+    /// To everyone: the line of succession, first = takes over first (protocol 6, ADR 0017).
     /// Only the successors that keep standby links are listed, with the identity every member
     /// pins when it connects to them.
     Line(Vec<LineEntry>),
@@ -395,7 +395,7 @@ pub struct CoHostView {
     pub locked: bool,
 }
 
-/// What a co-host asks the main host to do (protocol 7, ADR 0016). The main host checks the
+/// What a co-host asks the main host to do (protocol 7, ADR 0017). The main host checks the
 /// sender's identity against its co-host list and the target of every action: nothing here
 /// may touch the main host or another co-host. Promoting, demoting, handing over the main
 /// role and closing the room are not in this list at all.
@@ -454,7 +454,7 @@ pub struct LineEntry {
     pub display_name: String,
 }
 
-/// A standby-link handshake step, relayed by the main host (ADR 0016). Mirrors the
+/// A standby-link handshake step, relayed by the main host (ADR 0017). Mirrors the
 /// signaling `SignalData` in a form postcard can encode.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StandbySignal {
@@ -579,7 +579,7 @@ pub enum Message {
     TorrentMetaRequest {
         infohash: Infohash,
     },
-    // --- succession without a server (ADR 0016) ---
+    // --- succession without a server (ADR 0017) ---
     /// A standby-link handshake step relayed by the main host. Member -> host: `peer` is the
     /// other end. Host -> member: `peer` is the sender (set by the host, never taken from the
     /// sender), and only pairs in the line of succession are relayed.
@@ -610,7 +610,7 @@ pub enum Message {
         identity: Identity,
         proof: Vec<u8>,
     },
-    // --- co-hosts (protocol 7, ADR 0016) ---
+    // --- co-hosts (protocol 7, ADR 0017) ---
     /// Co-host -> main host.
     HostAction(HostAction),
     /// Main host -> co-host: send the staged external file from `offset`.

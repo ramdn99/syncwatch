@@ -266,7 +266,7 @@ pub struct Node {
     pub ext_complete: Vec<ExternalId>,
     /// Torrent metadata received from the host (infohash, bytes).
     pub meta_received: Vec<(Infohash, Vec<u8>)>,
-    /// Co-host staging (ADR 0016): co-host side = files it offers (by blake3), main-host side
+    /// Co-host staging (ADR 0017): co-host side = files it offers (by blake3), main-host side
     /// = what arrived.
     pub stage_files: HashMap<[u8; 32], Vec<u8>>,
     /// Main host: .torrent metadata a co-host staged (what the app would verify and cache).
@@ -280,6 +280,8 @@ pub struct Node {
     pub tx_file_bytes: u64,
     /// Real CPU time spent inside this node's state machine (measurement only).
     pub cpu_ns: u128,
+    /// Crashed (process gone): no ticks, no messages.
+    pub dead: bool,
 }
 
 impl Node {
@@ -373,6 +375,7 @@ impl World {
             tx_msgs: 0,
             tx_file_bytes: 0,
             cpu_ns: 0,
+            dead: false,
         });
         self.nodes.len() - 1
     }
@@ -380,8 +383,42 @@ impl World {
     pub fn host_idx(&self) -> usize {
         self.nodes
             .iter()
-            .position(|n| n.peer.is_host())
+            .position(|n| n.peer.is_host() && !n.dead)
             .unwrap_or(0)
+    }
+
+    /// The host process dies: nothing more from or to it (messages in flight are lost).
+    pub fn crash(&mut self, idx: usize) {
+        self.nodes[idx].dead = true;
+        self.nodes[idx].connected = false;
+        self.net.retain(|f| f.from != idx && f.to != idx);
+        self.uploads.clear();
+    }
+
+    /// Crash succession as the room session runs it (ADR 0017): the successor becomes host
+    /// from what it knows, every other live member accepts it and is welcomed (its seat by
+    /// identity). Detection and the standby links are the session's part (crates/net).
+    pub fn take_over(&mut self, succ: usize) {
+        self.ui(succ, UiAction::TakeOverAsSuccessor);
+        let others: Vec<usize> = (0..self.nodes.len())
+            .filter(|&i| i != succ && !self.nodes[i].dead && self.nodes[i].connected)
+            .collect();
+        for m in others {
+            self.ui(m, UiAction::ExpectNewHost);
+            let (member, identity, display_name) = (
+                self.nodes[m].id,
+                self.nodes[m].identity,
+                self.nodes[m].cfg.name.clone(),
+            );
+            self.deliver_event(
+                succ,
+                Event::PeerJoined {
+                    member,
+                    identity,
+                    display_name,
+                },
+            );
+        }
     }
 
     /// A member joins (handshake assumed done; Milestone 5 adds authentication).
@@ -568,8 +605,21 @@ impl World {
                     }
                 }
                 Effect::Broadcast(m) => {
+                    // To the seats the host counts as connected (like the session, which only
+                    // has links to those): after a takeover, nobody until they are welcomed.
+                    // (A host that just handed over is a member already: its last broadcast,
+                    // the HostTransfer, goes to everyone.)
+                    let seated: Option<Vec<MemberId>> = match &self.nodes[idx].peer {
+                        Peer::Host(h) => Some(h.connected_members()),
+                        Peer::Member(_) => None,
+                    };
                     for t in 0..self.nodes.len() {
-                        if t != idx && !self.nodes[t].peer.is_host() {
+                        if t != idx
+                            && !self.nodes[t].peer.is_host()
+                            && seated
+                                .as_ref()
+                                .is_none_or(|v| v.contains(&self.nodes[t].id))
+                        {
                             self.send(idx, t, &m);
                         }
                     }
@@ -802,6 +852,9 @@ impl World {
             i += 1;
         }
         for idx in 0..self.nodes.len() {
+            if self.nodes[idx].dead {
+                continue;
+            }
             // Scheduled user/app events.
             let mut due_ev = Vec::new();
             self.nodes[idx].pending_events.retain(|(at, ev)| {

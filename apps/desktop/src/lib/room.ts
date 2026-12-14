@@ -23,7 +23,7 @@ export interface RoomMember {
   name: string;
   /** The main host. */
   isHost: boolean;
-  /** A co-host (ADR 0016): host powers except over the main host and other co-hosts. */
+  /** A co-host (ADR 0017): host powers except over the main host and other co-hosts. */
   cohost?: boolean;
   isYou: boolean;
   connected: boolean;
@@ -229,7 +229,7 @@ export interface RoomDiag {
   signalingHost: string;
   signalingConnected: boolean;
   signalingReconnects: number;
-  /** Standby links to or from successors (ADR 0016): ready, and kept. */
+  /** Standby links to or from successors (ADR 0017): ready, and kept. */
   standbyReady?: number;
   standbyKept?: number;
   events: { t: number; text: string }[];
@@ -515,7 +515,7 @@ export function fmtEta(secs: number | null): string {
   return `${Math.floor(secs / 3600)} h ${Math.floor((secs % 3600) / 60)} min`;
 }
 
-/** Closing the window while hosting a room with members (ADR 0016). */
+/** Closing the window while hosting a room with members (ADR 0017). */
 export interface HostCloseRequest {
   members: number;
   nextHost: string;

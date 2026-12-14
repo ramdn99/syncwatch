@@ -15,7 +15,7 @@ export const ROOM_TEXT = {
   membersOf: (n: number, max: number) => `${n} of ${max}`,
   membersOfLong: (n: number, max: number) => `Members: ${n} of ${max}`,
   roomFull: 'The room is full.',
-  // --- hosts and succession (ADR 0016) ---
+  // --- hosts and succession (ADR 0017) ---
   hostIs: (name: string) => `${name} is now the host`,
   nextHost: (name: string) => `Next host if the host leaves: ${name}`,
   hostCloseTitle: (n: number) => `You are hosting a room with ${n} ${n === 1 ? 'member' : 'members'}`,
@@ -35,7 +35,7 @@ export const ROOM_TEXT = {
     'When the host disappears (crash, lost connection), the next host in line takes over after this much silence; the second in line after twice as long. A host who closes SyncWatch normally hands over at once.',
   askBeforeClose: 'Ask before closing while hosting',
   askBeforeCloseHelp: 'Off: closing SyncWatch while hosting hands the room to the next host without asking.',
-  // --- co-hosts (ADR 0016) ---
+  // --- co-hosts (ADR 0017) ---
   makeHost: 'Make host',
   removeHost: 'Remove host status',
   handOverMain: 'Hand over main host',

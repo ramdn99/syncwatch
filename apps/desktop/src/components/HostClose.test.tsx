@@ -1,4 +1,4 @@
-// Closing the window while hosting (ADR 0016): the hand-over question and the Re-invite list.
+// Closing the window while hosting (ADR 0017): the hand-over question and the Re-invite list.
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RoomMember } from '../lib/room';

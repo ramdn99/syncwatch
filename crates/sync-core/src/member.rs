@@ -86,7 +86,7 @@ impl MemberMachine {
         }
     }
 
-    /// The main host made this member a co-host (ADR 0016).
+    /// The main host made this member a co-host (ADR 0017).
     pub fn is_cohost(&self) -> bool {
         self.me
             .is_some_and(|me| self.members.iter().any(|i| i.id == me && i.cohost))
@@ -108,7 +108,7 @@ impl MemberMachine {
     /// The room rules (seats with identities and custom permissions, default permissions,
     /// mutes, bans, lock) come from the [`SuccessionState`] the host kept us updated with;
     /// the other seats wait for their owners to reconnect. The chat continues with the history
-    /// this member has (ADR 0016). See ADR 0007.
+    /// this member has (ADR 0017). See ADR 0007.
     fn succession_handover(&self) -> Option<HostHandover> {
         let me = self.me?;
         let mut mine = self.members.iter().find(|i| i.id == me).cloned()?;
@@ -117,7 +117,7 @@ impl MemberMachine {
         mine.permissions = Permissions::ALL;
         let rules = self.succession.clone().unwrap_or_default();
         // The former main host comes first among the co-hosts: if it comes back (with a fresh
-        // invite) it is a co-host. ADR 0016.
+        // invite) it is a co-host. ADR 0017.
         let mut cohosts: Vec<Identity> = self.host_identity.into_iter().collect();
         for i in &rules.cohosts {
             if *i != self.identity && !cohosts.contains(i) {
@@ -356,7 +356,7 @@ impl MemberMachine {
                     self.local.set_own_pending(Some(l.identity));
                 }
                 // Co-host with a .torrent file: the metadata goes to the main host first, then
-                // (from the main host) to everyone (ADR 0016).
+                // (from the main host) to everyone (ADR 0017).
                 if let MediaDescriptor::Torrent(t) = &descriptor
                     && cohost
                     && let Some((ih, bytes)) = self
@@ -478,8 +478,9 @@ impl MemberMachine {
                 }
             }
             // Before Welcome nothing else is meaningful. An unreliable heartbeat can legitimately
-            // overtake the reliable Welcome (no ordering across channels): ignore quietly.
-            _ if self.me.is_none() => {}
+            // overtake the reliable Welcome (no ordering across channels): ignore quietly. The
+            // same while waiting for a new host's Welcome after a takeover (ADR 0017).
+            _ if self.me.is_none() || self.host_identity.is_none() => {}
             _ if !from_host => out.push(Effect::ProtocolViolation {
                 from: from.member,
                 what: "message not from the room host",
@@ -827,7 +828,7 @@ fn rtt_moved(old: Option<u32>, new: Option<u32>) -> bool {
     }
 }
 
-/// The host-only UI actions a co-host may ask the main host for (ADR 0016).
+/// The host-only UI actions a co-host may ask the main host for (ADR 0017).
 fn cohost_action(a: UiAction) -> Option<HostAction> {
     Some(match a {
         UiAction::SelectAudio(s) => HostAction::SelectAudio(s),

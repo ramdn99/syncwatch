@@ -2,6 +2,9 @@
 //!
 //! Scenario: host + N members (one muted in chat, one without the file), playback starts, a
 //! seek, a speed change, a late joiner, chat traffic, and an external subtitle transfer.
+//! Optional (ADR 0017): a co-host promotion (`--cohost-at`) and a host crash (`--crash-at`):
+//! the first in line (the co-host, if any) takes over after `--grace-s` of silence, the others
+//! are welcomed by it, then a seek and chat show the room works under the new host.
 //! Exit code 1 if steady-state divergence exceeds the threshold or a protocol violation occurs.
 
 #![allow(clippy::print_stdout)]
@@ -9,7 +12,7 @@
 use clap::Parser;
 use syncwatch_protocol::*;
 use syncwatch_sync_core::sim::{LinkConfig, NodeConfig, World};
-use syncwatch_sync_core::{UiAction, UiEvent};
+use syncwatch_sync_core::{Peer, UiAction, UiEvent};
 
 #[derive(Parser, Debug)]
 #[command(about = "Simulate a SyncWatch room")]
@@ -39,6 +42,15 @@ struct Args {
     /// Fail if steady-state divergence exceeds this (ms).
     #[arg(long, default_value_t = 200.0)]
     max_divergence_ms: f64,
+    /// Make member 4 a co-host at this second (0 = never).
+    #[arg(long, default_value_t = 0)]
+    cohost_at: i64,
+    /// Crash the host at this second (0 = never); the first in line takes over.
+    #[arg(long, default_value_t = 0)]
+    crash_at: i64,
+    /// Silence before the first in line takes over (the room default, 8 s).
+    #[arg(long, default_value_t = 8)]
+    grace_s: i64,
 }
 
 fn main() {
@@ -99,6 +111,13 @@ fn main() {
     let mut seeked = false;
     let mut sped = false;
     let mut late: Option<usize> = None;
+    // Succession (ADR 0017).
+    let mut succ: Option<usize> = None;
+    let mut took_at: Option<i64> = None;
+    let mut moved_after_us: Option<i64> = None;
+    let mut after_takeover = (0u64, 0u64, 0u128);
+    let crash = a.crash_at > 0;
+    let in_takeover = |s: i64| crash && (a.crash_at..a.crash_at + a.grace_s + 8).contains(&s);
     while t < total {
         w.run_for(1_000_000);
         t += 1_000_000;
@@ -107,7 +126,9 @@ fn main() {
         // Steady state: ignore the 6 s after each disruption.
         let disrupted = (seeked && (30..36).contains(&s))
             || (sped && (50..56).contains(&s))
-            || (late.is_some() && (70..80).contains(&s));
+            || (late.is_some() && (70..80).contains(&s))
+            || in_takeover(s)
+            || (crash && (a.crash_at + a.grace_s + 12..a.crash_at + a.grace_s + 18).contains(&s));
         if !disrupted {
             worst_steady = worst_steady.max(d);
         }
@@ -142,6 +163,46 @@ fn main() {
                 let bytes: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
                 w.host_add_external(ExternalKind::Subtitle, "extra.ass", "ass", bytes);
             }
+            s if s == a.cohost_at => {
+                let c = w.nodes[idx[3]].id;
+                let h = w.host_idx();
+                w.ui(
+                    h,
+                    UiAction::SetCoHost {
+                        member: c,
+                        on: true,
+                    },
+                );
+            }
+            s if crash && s == a.crash_at => {
+                let h = w.host_idx();
+                let first = match &w.nodes[h].peer {
+                    Peer::Host(host) => host.succession_line().first().map(|e| e.id),
+                    Peer::Member(_) => None,
+                };
+                succ = first.and_then(|id| w.nodes.iter().position(|n| n.id == id));
+                w.crash(h);
+            }
+            s if crash && s == a.crash_at + a.grace_s => {
+                if let Some(n) = succ {
+                    w.take_over(n);
+                    took_at = Some(w.now);
+                    let x = &w.nodes[n];
+                    after_takeover = (x.tx_bytes - x.tx_file_bytes, x.tx_msgs, x.cpu_ns);
+                }
+            }
+            s if crash && s == a.crash_at + a.grace_s + 10 => {
+                let h = w.host_idx();
+                w.ui(h, UiAction::Seek(1_200_000));
+                let m = idx[5];
+                w.ui(
+                    m,
+                    UiAction::SendChat {
+                        client_id: 9,
+                        text: "after the takeover".into(),
+                    },
+                );
+            }
             70 => {
                 let mut c = NodeConfig::named("LateJoiner");
                 c.file = Some(World::sample_identity());
@@ -150,6 +211,19 @@ fn main() {
                 late = Some(w.add_member(c));
             }
             _ => {}
+        }
+        // Members are back in the room once the new host welcomed every live one.
+        if let (Some(n), Some(t0), None) = (succ, took_at, moved_after_us) {
+            let new_id = w.nodes[n].identity;
+            let all = w.nodes.iter().enumerate().all(|(i, x)| {
+                i == n
+                    || x.dead
+                    || !x.connected
+                    || matches!(&x.peer, Peer::Member(m) if m.host_identity == Some(new_id) && m.me.is_some())
+            });
+            if all {
+                moved_after_us = Some(w.now - t0);
+            }
         }
     }
 
@@ -225,7 +299,38 @@ fn main() {
             w.pos(w.host_idx())
         );
     }
-    if worst_steady > a.max_divergence_ms || violations > 0 {
+    let mut succession_ok = true;
+    if crash {
+        let n = succ.unwrap_or(0);
+        let x = &w.nodes[n];
+        let since = (w.now - took_at.unwrap_or(w.now)).max(1) as f64 / 1e6;
+        let heard = w
+            .nodes
+            .iter()
+            .filter(|y| !y.dead && y.connected)
+            .filter(|y| {
+                y.ui_events()
+                    .any(|u| matches!(u, UiEvent::ChatMessage(c) if c.text == "after the takeover"))
+            })
+            .count();
+        let live = w.nodes.iter().filter(|y| !y.dead && y.connected).count();
+        let cohost = matches!(&x.peer, Peer::Host(h) if !h.cohosts().is_empty());
+        println!(
+            "succession: {} took over (co-host: {}); detection = grace {} s (the session's watchdog), then all members welcomed after {:.0} ms of simulated network",
+            x.cfg.name,
+            a.cohost_at > 0 && n == idx[3],
+            a.grace_s,
+            moved_after_us.unwrap_or(-1) as f64 / 1e3
+        );
+        println!(
+            "new host load after the takeover: upload {:.1} KB/s, {:.1} msgs/s, state-machine CPU {:.3}% of one core; chat after the takeover reached {heard} of {live}; former host kept as co-host: {cohost}",
+            (x.tx_bytes - x.tx_file_bytes - after_takeover.0) as f64 / 1e3 / since,
+            (x.tx_msgs - after_takeover.1) as f64 / since,
+            (x.cpu_ns - after_takeover.2) as f64 / 1e9 / since * 100.0,
+        );
+        succession_ok = moved_after_us.is_some() && heard == live && cohost;
+    }
+    if worst_steady > a.max_divergence_ms || violations > 0 || !succession_ok {
         println!("RESULT: FAIL");
         std::process::exit(1);
     }

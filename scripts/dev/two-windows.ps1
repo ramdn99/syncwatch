@@ -31,6 +31,9 @@
   pwsh -NoProfile -File scripts/dev/two-windows.ps1 -Soak 900
 .EXAMPLE
   pwsh -NoProfile -File scripts/dev/two-windows.ps1 -Scenario sync
+.EXAMPLE
+  pwsh -NoProfile -File scripts/dev/two-windows.ps1 -Scenario cohost -Handshake manual
+  (3 windows: a co-host uses its powers, the host quits with "Hand over", the co-host closes the room; ADR 0017)
 #>
 [CmdletBinding()]
 param(
@@ -39,7 +42,7 @@ param(
     [string]$Password = '',
     [int]$Soak = 0,
     # Scripted end-to-end checks (debug builds): chat, rooms, sync, chattime, late (3 windows).
-    [ValidateSet('', 'chat', 'rooms', 'sync', 'chattime', 'late', 'popup', 'succession', 'torrent', 'skiprelay', 'torrentfile', 'torrentgate', 'torrentplay', 'torrentsucc')][string]$Scenario = '',
+    [ValidateSet('', 'chat', 'rooms', 'sync', 'chattime', 'late', 'popup', 'succession', 'torrent', 'skiprelay', 'torrentfile', 'torrentgate', 'torrentplay', 'torrentsucc', 'cohost')][string]$Scenario = '',
     [switch]$Docker,
     # signaling = the dev signaling server (default). manual = copy-paste invites as in release
     # builds (ADR 0014): the windows exchange the invite and reply texts through files.
@@ -114,7 +117,7 @@ foreach ($port in $(if ($ReleasePair) { @() } else { @(1420, 8787) })) {
 # Scenario media (only read; never part of the repo).
 $scenarioMedia = switch ($Scenario) {
     'chattime' { Join-Path $MediaDir 'long.mkv' }
-    { $_ -in 'rooms', 'sync', 'late', 'popup', 'succession', 'skiprelay' } { if ($Media) { $Media } else { 'D:\media\test.mkv' } }
+    { $_ -in 'rooms', 'sync', 'late', 'popup', 'succession', 'skiprelay', 'cohost' } { if ($Media) { $Media } else { 'D:\media\test.mkv' } }
     # torrent: the magnet (from scripts/dev/torrent-lab.ps1, which also runs the seeder).
     { $_ -in 'torrent', 'torrentfile', 'torrentgate', 'torrentplay', 'torrentsucc' } { $env:SYNCWATCH_LAB_MAGNET }
     default { '' }
@@ -125,6 +128,7 @@ $extra = switch ($Scenario) {
     'sync' { @((Join-Path $MediaDir 'extra-cp1252.srt'), (Join-Path $MediaDir 'extra-audio.mka')) }
     'late' { @('D:\media\test-mismatch.mkv') }
     'skiprelay' { @((Join-Path $MediaDir 'extra-audio.mka')) }
+    'cohost' { @((Join-Path $MediaDir 'extra-cp1252.srt')) }
     default { @() }
 }
 foreach ($n in $(if ($Scenario -in 'torrent', 'torrentfile', 'torrentgate', 'torrentplay', 'torrentsucc') { @() } else { @($scenarioMedia) + $extra })) {
@@ -140,7 +144,7 @@ if ($LASTEXITCODE) { exit 1 }
 $work = Join-Path ([IO.Path]::GetTempPath()) "syncwatch-two-windows-$PID"
 New-Item -ItemType Directory -Force $work | Out-Null
 $windows = @('a', 'b')
-if ($Scenario -in 'late', 'succession', 'chat', 'torrentfile', 'torrentsucc') { $windows += 'c' }
+if ($Scenario -in 'late', 'succession', 'chat', 'torrentfile', 'torrentsucc', 'cohost') { $windows += 'c' }
 # Succession: window a (the host) is killed on purpose; only b and c must finish.
 $mustFinish = @($windows | Where-Object { -not ($Scenario -in 'succession', 'torrentsucc' -and $_ -eq 'a') })
 $killed = $false

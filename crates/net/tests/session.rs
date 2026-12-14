@@ -2329,7 +2329,7 @@ fn sixteen_people_share_one_room_over_invites() {
     assert!(matches!(ended(&w, x), Some(EndReason::AuthRejected { .. })));
 }
 
-// ---- Milestone 9: succession without a server, standby links, fencing (ADR 0016) ---------
+// ---- Milestone 9: succession without a server, standby links, fencing (ADR 0017) ---------
 
 /// A manual-invite room: host Hana and `names` joined by invite, standby links settled.
 fn invite_room(names: &[&str]) -> (World, usize, Vec<usize>) {
@@ -2751,7 +2751,7 @@ fn ban_list_mutes_lock_limit_and_chat_survive_a_crash_takeover() {
     assert!(!w.chats(a).contains(&"am I muted?".to_owned()));
 }
 
-// ------------------------------------------------------------------ co-hosts (ADR 0016) -------
+// ------------------------------------------------------------------ co-hosts (ADR 0017) -------
 
 #[test]
 fn a_cohost_comes_first_in_the_line_and_takes_over_after_a_crash() {
@@ -2840,4 +2840,61 @@ fn a_cohost_acts_through_the_main_host_in_an_invite_room() {
         w.nodes[h].s.is_host() && w.in_room(a),
         "nobody removes the main host"
     );
+}
+
+/// Part 4 numbers (ADR 0017): sixteen people over invites, a co-host promotion, then the host
+/// is killed. The co-host keeps 14 standby links (one per other member), takes over after the
+/// grace period and everyone is back; chat works under it.
+#[test]
+fn sixteen_people_a_cohost_takes_over_after_a_host_kill() {
+    let mut w = World::new();
+    w.sdp_mode = true;
+    let h = w.host_manual("Hana", 1, None);
+    w.ui_action(h, UiAction::SetMaxMembers(16));
+    let mut ms = Vec::new();
+    for i in 0..15u8 {
+        ms.push(join_by_invite(&mut w, h, &format!("M{i}"), 10 + i));
+    }
+    w.run_for(2_000_000);
+    let co = ms[9];
+    let seat = w
+        .members(h)
+        .into_iter()
+        .find(|i| i.display_name == "M9")
+        .unwrap()
+        .id;
+    w.ui_action(
+        h,
+        UiAction::SetCoHost {
+            member: seat,
+            on: true,
+        },
+    );
+    w.run_for(5_000_000);
+    // Above eight people only the first in line keeps standby links: 14, one per member.
+    assert_eq!(standby(&w, co), (14, 14));
+    for &m in ms.iter().filter(|&&m| m != co) {
+        assert_eq!(standby(&w, m), (1, 1), "member {m}");
+    }
+    w.kill(h);
+    let took = until(&mut w, 20_000_000, |w| {
+        w.nodes[co].s.is_host()
+            && ms
+                .iter()
+                .filter(|&&m| m != co)
+                .all(|&m| host_name(w, m).as_deref() == Some("M9") && w.in_room(m))
+    })
+    .expect("everyone moved to M9");
+    assert!(
+        (8_000_000..10_000_000).contains(&took),
+        "takeover after {took} us"
+    );
+    chat(&mut w, ms[0], "sixteen minus one");
+    for &m in &ms {
+        assert!(
+            w.chats(m).contains(&"sixteen minus one".to_owned()),
+            "member {m}"
+        );
+    }
+    assert_eq!(w.members(co).iter().filter(|i| i.connected).count(), 15);
 }

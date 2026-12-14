@@ -134,7 +134,7 @@ export function RoomView({ onLeave, onOpenSettings }: { onLeave: () => void; onO
   }, [rs.ended, onLeave]);
 
   const inRoom = rs.active || rs.ended != null;
-  // The main host, and anyone with host powers (the main host or a co-host, ADR 0016).
+  // The main host, and anyone with host powers (the main host or a co-host, ADR 0017).
   const isMain = inRoom ? rs.isHost : viewAsHost;
   const isHost = isMain || (inRoom && rs.isCoHost);
   const [cohostLimit, setCohostLimit] = useState<number | null>(null);

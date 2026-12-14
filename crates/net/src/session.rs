@@ -65,9 +65,9 @@ pub struct SessionConfig {
     /// How the first offer and answer travel (ADR 0014).
     pub handshake: HandshakeMode,
     /// Invite rooms: the successor ranked r takes over once its link to the host has been
-    /// silent for this times (r + 1) (Settings > Room defaults; ADR 0016).
+    /// silent for this times (r + 1) (Settings > Room defaults; ADR 0017).
     pub succession_grace_us: i64,
-    /// Most co-hosts at once (None = no limit beyond the member limit; ADR 0016).
+    /// Most co-hosts at once (None = no limit beyond the member limit; ADR 0017).
     pub max_cohosts: Option<u8>,
 }
 
@@ -178,7 +178,7 @@ pub enum EndReason {
         seat_keep_secs: u64,
     },
     /// The host left and `host` continues the room, but this member had no standby link to
-    /// it: the new host re-invites us into our kept seat (ADR 0016).
+    /// it: the new host re-invites us into our kept seat (ADR 0017).
     WaitingForNewHost {
         host: String,
         seat_keep_secs: u64,
@@ -254,7 +254,7 @@ pub enum RoomUi {
         name: String,
         you: bool,
     },
-    /// Diagnostics: standby links that are ready, out of those being kept (ADR 0016).
+    /// Diagnostics: standby links that are ready, out of those being kept (ADR 0017).
     Standby {
         ready: u32,
         wanted: u32,
@@ -389,7 +389,7 @@ struct Link {
     /// Host, manual invites: admitted while the room was full. The connection is made only to
     /// tell the joiner "The room is full", then closed.
     reject_full: bool,
-    /// A standby link (ADR 0016): idle until a takeover.
+    /// A standby link (ADR 0017): idle until a takeover.
     standby: Option<Standby>,
     /// The link to a host that was replaced: kept a while to tell it the room moved.
     stale_host: bool,
@@ -491,7 +491,7 @@ pub struct RoomSession {
     password_stage: bool,
     /// Member, manual invites: end if the host has not admitted us by then.
     admit_deadline: Option<i64>,
-    // --- succession without a server (ADR 0016) ---
+    // --- succession without a server (ADR 0017) ---
     /// The succession term this side knows (fencing token; in every frame).
     term: u64,
     /// Successor: the room password the host sent (for the standby links and after takeover).
@@ -1570,7 +1570,7 @@ impl RoomSession {
                 let was_host_link = Some(peer) == self.host_link;
                 self.close_link_now(peer, out);
                 if was_host_link && self.awaiting_succession() {
-                    // Invite rooms: a successor takes over; wait for it (ADR 0016).
+                    // Invite rooms: a successor takes over; wait for it (ADR 0017).
                     self.host_went_silent(now);
                 } else if was_host_link
                     && self.ending.is_none()
@@ -1758,7 +1758,7 @@ impl RoomSession {
                         return;
                     }
                 };
-                // Succession (ADR 0016): standby links, the old host's link, relayed signals.
+                // Succession (ADR 0017): standby links, the old host's link, relayed signals.
                 let Some(l) = self.links.get(&peer) else {
                     return;
                 };

@@ -47,7 +47,7 @@ pub struct Upload {
     pub offset: u64,
 }
 
-/// Co-host: a staged file on its way to the main host (ADR 0016).
+/// Co-host: a staged file on its way to the main host (ADR 0017).
 pub struct StageUpload {
     pub blake3: [u8; 32],
     pub offset: u64,

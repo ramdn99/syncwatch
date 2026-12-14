@@ -126,7 +126,7 @@ pub struct MemberDto {
     name: String,
     /// The main host.
     is_host: bool,
-    /// A co-host (ADR 0016).
+    /// A co-host (ADR 0017).
     cohost: bool,
     is_you: bool,
     connected: bool,
@@ -320,7 +320,7 @@ impl From<syncwatch_sync_core::HostSettings> for HostSettingsDto {
 pub struct DiagDto {
     /// "Always use relay" for this room (what the invite or reply carries).
     relay_only: bool,
-    /// Standby links to or from successors: ready, and kept (ADR 0016).
+    /// Standby links to or from successors: ready, and kept (ADR 0017).
     standby_ready: u32,
     standby_kept: u32,
     /// How many ICE servers this room uses (no addresses).
@@ -385,6 +385,7 @@ pub struct RoomStateDto {
     phase: Option<Phase>,
     is_host: bool,
     /// This member is a co-host: Host controls and member actions, except over hosts.
+    #[serde(rename = "isCoHost")]
     is_cohost: bool,
     me: Option<u32>,
     has_password: bool,
@@ -877,7 +878,11 @@ impl Mirror {
                     wait: wait.map(WaitDto::from),
                 };
             }
-            UiEvent::HostSettings(s) => self.s.host_settings = Some(s.into()),
+            UiEvent::HostSettings(s) => {
+                // A co-host learns the lock from its settings view (the main host reads its own).
+                self.s.locked = s.locked;
+                self.s.host_settings = Some(s.into());
+            }
             UiEvent::MemberLimit(n) => self.s.max_members = n,
             UiEvent::Line(v) => {
                 let next = v.first().map(|e| e.display_name.clone());
@@ -2112,7 +2117,7 @@ async fn after_step(rt: &mut Rt, session: &mut RoomSession, epoch: Instant) -> b
 
 /// Streams external-file chunks as fast as the bridge's bulk credit allows (no rate limiter;
 /// chunks use their own data channel, so control and chat are never queued behind them).
-/// Co-host: staged files to the main host, paced by the bridge's bulk credit (ADR 0016).
+/// Co-host: staged files to the main host, paced by the bridge's bulk credit (ADR 0017).
 fn pump_stage(rt: &mut Rt, session: &RoomSession) {
     let Some(peer) = session.host_link_peer() else {
         return;
@@ -2388,7 +2393,7 @@ fn core_effect(rt: &mut Rt, session: &RoomSession, e: syncwatch_sync_core::Effec
             rt.media.cancel_upload(to, external_id);
             rt.mirror.declined(to.0, external_id);
         }
-        // Co-hosts (ADR 0016): files and .torrent metadata go to the main host first.
+        // Co-hosts (ADR 0017): files and .torrent metadata go to the main host first.
         E::StartStageUpload { blake3, offset } => rt.media.start_stage(blake3, offset),
         E::WriteStageChunk {
             blake3,
@@ -3185,7 +3190,7 @@ pub fn room_set_torrent_file(
         .validate()
         .map_err(|_| "This torrent cannot be used (name or link too long).".to_owned())?;
     let m = app.state::<RoomManager>();
-    // A co-host sends the file list to the main host with the change (ADR 0016): sync-core
+    // A co-host sends the file list to the main host with the change (ADR 0017): sync-core
     // keeps it for that change only.
     m.send(Cmd::Core(Event::TorrentMeta {
         infohash: ih,
@@ -4119,5 +4124,33 @@ mod export_tests {
             t,
             "--- Now playing: a.mkv ---\n[1970-01-01 00:00:00 UTC] Ana (host): hi\n[1970-01-01 00:00:00 UTC] Bo: hello\n"
         );
+    }
+    /// The room state reaches the UI as JSON: every top-level key must match a field of
+    /// `RoomState` in room.ts, both ways (an `isCohost` vs `isCoHost` slip once hid co-host
+    /// powers from co-hosts in the real app).
+    #[test]
+    fn room_state_keys_match_the_typescript_interface() {
+        let ts = include_str!("../../src/lib/room.ts");
+        let start = ts.find("export interface RoomState {").unwrap();
+        let body = &ts[start..];
+        let body = &body[..body.find("\n}").unwrap()];
+        let mut want: Vec<String> = body
+            .lines()
+            .skip(1)
+            .filter_map(|l| {
+                let l = l.strip_prefix("  ")?;
+                if l.starts_with(char::is_whitespace) || l.starts_with("/") || l.starts_with("*") {
+                    return None;
+                }
+                let name: String = l.chars().take_while(|c| c.is_alphanumeric()).collect();
+                (!name.is_empty() && l[name.len()..].trim_start_matches("?").starts_with(":"))
+                    .then_some(name)
+            })
+            .collect();
+        let json = serde_json::to_value(RoomStateDto::default()).unwrap();
+        let mut got: Vec<String> = json.as_object().unwrap().keys().cloned().collect();
+        want.sort();
+        got.sort();
+        assert_eq!(got, want);
     }
 }

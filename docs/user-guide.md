@@ -184,9 +184,90 @@ them, so if nobody can connect, check Settings, Connection and make the room aga
 ### What is different from a room code
 
 - Each person needs their own invite, and joining takes two copy-pastes.
-- **Make host** is not available in rooms joined with invites.
-- If the **host** leaves or loses their connection, the room ends for everyone. Someone creates
-  a new room and invites the others again.
+- When the **host** leaves or loses their connection, the room continues with the next host
+  (see "Hosts, co-hosts and when the host leaves").
+
+## Hosts, co-hosts and when the host leaves
+
+### Room size
+
+The host picks the room size when creating the room: 2, 4, 8, 12 or 16 people, with the host
+counted as one (12 by default, Settings, Room defaults). The members list shows **Members: N of
+M**. When the room is full, the host sees "The room is full" for the next reply. Hosts can
+change the size later in Host controls, but never below the people already in the room.
+
+### Co-hosts
+
+The host who made the room is the **main host**. They can make other members **hosts**
+(co-hosts):
+1. Open the member's menu (the dots next to the name).
+2. Click **Make host**.
+3. Confirm.
+
+Everyone sees "<name> is now a host". Hosts have a **Host** badge, and the main host also
+shows **Main host**. **Remove host status** in the same menu makes them a member again.
+
+A co-host can do what the host does in the room:
+- choose audio and subtitle tracks and delays, and add audio and subtitle files;
+- set permissions and presets, the chat settings, the lock, the ready-gate options and the
+  room size;
+- mute, kick and ban members, and delete or clear chat;
+- change the video (a file or a torrent).
+
+A co-host **cannot**:
+- act on the main host or on other hosts;
+- make or remove hosts;
+- hand over the main host role;
+- close the room. A co-host only has **Leave**.
+
+These menu items are shown greyed out, with the reason when you point at them.
+
+Every co-host action goes through the main host, who checks it. A file or .torrent that a
+co-host adds therefore goes to the main host first and then to everyone, so it takes a little
+longer than the main host's own. A co-host's files always keep the standard size limits (20
+MB subtitles, 1 GB audio), even when the room uses **No limit**.
+
+**Most co-hosts** (Settings, Room defaults) limits how many hosts you can make. 0 means no
+limit beyond the room size.
+
+### When the host closes SyncWatch
+
+If the main host closes the window or quits while people are in the room, SyncWatch asks:
+- **Hand over to <name> and quit:** the next host takes over at once, and everyone keeps
+  watching.
+- **End room for everyone.**
+- **Cancel.**
+
+To skip the question and always hand over, turn off **Ask before closing while hosting**
+(Settings, Room defaults). An update or a Windows sign-out, restart or shutdown hands the room
+over without asking.
+
+**Close room** in the room ends the room for everyone, with no hand-over.
+
+### If the host crashes or loses the connection
+
+The next host in line takes over by themselves after 8 seconds of silence (**Next host takes
+over after**, Settings, Room defaults, 4 to 60 seconds). The second in line waits twice as
+long. Playback keeps going on everyone's computer in the meantime.
+- **The line:** co-hosts first, in the order they were made, then the members who have been
+  in the room longest. The members list shows "Next host if the host leaves: <name>".
+- **Everyone sees "<name> is now the host".** Seats, permissions, mutes, bans, the lock, the
+  room size and the co-hosts carry over. Chat history carries over up to about 40 KB.
+- **Standby connections.** To make this work without a server, each member keeps a quiet extra
+  connection to the next host in line (to the first two in rooms of up to 8 people). These
+  connections only send a small keepalive. The first in line in a full 16-person room keeps 14
+  of them, about 4 KB/s each way.
+- **"Waiting for the new host to invite you"** means that standby connection could not be
+  made. Your seat is kept. The new host sees you in a **Waiting for their invite** list with a
+  **Re-invite** button.
+- **The old host's invites stop working.** The new host makes new ones.
+- **If the old host comes back** (for example after their internet returns), they see "The
+  room moved to <name>". To watch again, they ask the new host for an invite. They join as a
+  member, and get their host badge back if they were a co-host. A main host who handed over or
+  was replaced stays a co-host under the new main host.
+- **If you are the only member left** when the host crashes, nobody takes over. You see "The
+  connection to the host was lost", your seat is kept, and the host can re-invite you when
+  they are back.
 
 ## Watching a torrent together
 
@@ -306,7 +387,10 @@ Open **Settings** on the home screen. The sections are:
 - **Room defaults:**
   - who controls playback in a new room (Everyone or Only me);
   - how long the room waits for members after a seek or a pause for buffering (5–120 s,
-    default 15).
+    default 15);
+  - the room size (2, 4, 8, 12 or 16, default 12);
+  - **Next host takes over after** (4–60 s, default 8), **Ask before closing while hosting**
+    (on by default) and **Most co-hosts** (default 0, no limit).
 - **Chat:**
   - the limits: 500 characters, 5 messages in 5 seconds, a slow mode set by the host, and the
     history;

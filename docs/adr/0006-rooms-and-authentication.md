@@ -280,3 +280,20 @@ invalid HTML:
 **Verified with the real controls:**
 - **Direct:** wrong, Enter retry wrong, right by click, in the room.
 - **Relay-only:** wrong, Enter retry 59 s later, right by click, in the room.
+
+## Revision: succession and co-hosts in invite rooms (2026-12-14, ADR 0017)
+
+- **Standby links authenticate like room links.** A member opens a standby link only to an
+  identity that the main host announced in the line of succession. The successor proves that
+  identity in the handshake above, and the member proves its own. Password rooms run the same
+  SPAKE2 step, so a successor must know the room password. It got the password with the
+  succession state, over its authenticated host link.
+- **Takeover proof.** A new main host signs the room id, the new succession term and its
+  identity with its ed25519 key (`sign_takeover`/`verify_takeover` in `crates/net/src/auth.rs`).
+  Members check it against the identity in the line. An old host checks it before it steps
+  down (fencing).
+- **Co-hosts are identities, not seats.** The main host keeps the co-host list by identity, so
+  a co-host that rejoins with a fresh invite gets the status back, and a forged member id
+  gains nothing. A co-host's host actions are requests that the main host checks.
+- Rooms joined through the dev signaling server keep the ADR 0007 succession (server-picked
+  successor, resume token).

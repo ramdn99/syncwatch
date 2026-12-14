@@ -31,12 +31,12 @@ pub struct AppPrefs {
     /// Members including the host a new room admits (2, 4, 8, 12 or 16).
     pub max_members: u8,
     /// Invite rooms: the next host takes over after the host's link was silent this long
-    /// (the second in line after twice this), seconds (ADR 0016).
+    /// (the second in line after twice this), seconds (ADR 0017).
     pub succession_grace_secs: u32,
     /// Closing the window while hosting a room with members asks first (hand over, end the
     /// room, cancel). Off: the room is handed over without asking.
     pub ask_before_close_hosting: bool,
-    /// Most co-hosts at once; 0 = no limit beyond the member limit (ADR 0016).
+    /// Most co-hosts at once; 0 = no limit beyond the member limit (ADR 0017).
     pub max_cohosts: u32,
     /// Check GitHub for a newer release when SyncWatch starts (Milestone 9, Settings, About).
     pub check_updates: bool,

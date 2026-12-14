@@ -7,6 +7,8 @@ and 11 (x64).
   downloads). The video itself is never sent to anyone.
 - Play, pause, seek, speed, audio and subtitle tracks stay in sync for everyone in the room.
 - Chat with clickable video timestamps.
+- Rooms of up to 16 people. The host can make co-hosts. If the host leaves or crashes, the
+  next host in line takes over and everyone keeps watching (no server involved).
 - No SyncWatch server: you connect with your own free Metered.ca TURN/STUN account and invite
   people with a copy-and-paste invite.
 - Dark interface, bundled player (libmpv): no codecs or other software to install.

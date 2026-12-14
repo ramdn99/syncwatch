@@ -14,7 +14,7 @@ export function diagnosticsText(rs: RoomState, uiErrors: UiErrorEntry[]): string
     `signaling: ${rs.diag.signalingHost || '-'} (${rs.diag.signalingConnected ? 'connected' : 'not connected'}, reconnects ${rs.diag.signalingReconnects})`,
   );
   lines.push(`link to host: ${rs.isHost ? '-' : (rs.hostLink ?? '-')}`);
-  // Names only (ADR 0016).
+  // Names only (ADR 0017).
   lines.push(`co-hosts: ${rs.members.filter((m) => m.cohost).map((m) => m.name).join(', ') || '-'}`);
   lines.push(`main host: ${rs.mainHost ?? '-'}; next host: ${rs.nextHost ?? '-'}; standby links: ${rs.diag.standbyReady ?? 0} of ${rs.diag.standbyKept ?? 0} ready`);
   for (const m of rs.members) {

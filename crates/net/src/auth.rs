@@ -77,7 +77,7 @@ fn takeover_payload(room: &str, term: u64, host: &Identity) -> Vec<u8> {
     v
 }
 
-/// Takeover proof (ADR 0016): the new main host signs the room and its succession term.
+/// Takeover proof (ADR 0017): the new main host signs the room and its succession term.
 pub fn sign_takeover(key: &IdentityKey, room: &str, term: u64) -> Vec<u8> {
     key.sign(&takeover_payload(room, term, &key.public()))
 }

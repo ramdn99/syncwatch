@@ -1,4 +1,4 @@
-//! Windows logoff, restart or shutdown while hosting a room (ADR 0016).
+//! Windows logoff, restart or shutdown while hosting a room (ADR 0017).
 //!
 //! Windows first asks every window whether it may end the session (`WM_QUERYENDSESSION`) and
 //! only then ends the processes (`WM_ENDSESSION`, where tao exits the process at once). On the

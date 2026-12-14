@@ -100,7 +100,7 @@ export function App() {
   const refresh = () => void connection.status().then((s) => s && setStatus(s));
 
   if (!loaded) return <div className="h-full bg-bg" />;
-  // The hand-over question when the host closes the window (ADR 0016), over any screen.
+  // The hand-over question when the host closes the window (ADR 0017), over any screen.
   return (
     <>
       {screen()}

@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)] // integration tests
-//! Co-hosts (ADR 0016): the main host promotes and demotes; a co-host's host powers travel as
+//! Co-hosts (ADR 0017): the main host promotes and demotes; a co-host's host powers travel as
 //! HostAction requests the main host validates by identity and target; nothing may touch the
 //! main host or another co-host; files and .torrent metadata from a co-host go through the
 //! main host; the co-host list reaches late joiners, the successor and the next host.

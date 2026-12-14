@@ -366,7 +366,7 @@ pub fn run(paths: AppPaths, libs: NativeLibs) {
             if !(closing || matches!(ev, W::Moved(_) | W::Resized(_))) {
                 return;
             }
-            // Closing while hosting a room with members (ADR 0016): ask, or hand over.
+            // Closing while hosting a room with members (ADR 0017): ask, or hand over.
             if let W::CloseRequested { api, .. } = ev
                 && !crate::room::quitting()
                 && let Some((members, next_host)) = w

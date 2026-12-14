@@ -51,7 +51,7 @@ describe('members list rows', () => {
   });
 });
 
-describe('co-hosts (ADR 0016)', () => {
+describe('co-hosts (ADR 0017)', () => {
   it('the main host makes a member a host after a confirmation; badges show Host and Main host', () => {
     const sent: unknown[] = [];
     render(

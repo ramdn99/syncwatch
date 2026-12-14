@@ -11,10 +11,13 @@ named in each section; the code is the reference.
 | (dev and tests) | WebSocket signaling server, JSON messages | `crates/protocol/src/signaling.rs`, `crates/signaling-server` | 0005 |
 | Transport | WebRTC data channels in a hidden WebView2 window; binary IPC frames between it and Rust | `crates/net/src/frame.rs`, `apps/desktop/src/bridge/bridge.ts` | 0005 |
 | Authentication | SPAKE2 (room password, or an empty one) plus ed25519 identities, per-session MACs | `crates/net/src/auth.rs` | 0006 |
-| Room messages | postcard-encoded `Envelope { version, message }`, version 4 | `crates/protocol` | 0003 |
-| Room logic | The host's pure state machine decides; members follow | `crates/sync-core`, `crates/net/src/session.rs` | 0003, 0006, 0007 |
+| Room messages | postcard-encoded `Envelope { version, term, message }`, version 7 | `crates/protocol` | 0003, 0017 |
+| Room logic | The main host's pure state machine decides; co-hosts ask it, members follow | `crates/sync-core`, `crates/net/src/session.rs` | 0003, 0006, 0007, 0017 |
+| Succession | Line of succession, standby links between members, takeover, fencing | `crates/net/src/session_succession.rs` | 0017 |
 
-Topology: a star. Every member has one link to the host; the host relays chat and state.
+Topology: a star. Every member has one link to the main host, and the host relays chat and
+state. Invite rooms also keep idle **standby links** from each member to the first one or two
+in the line of succession. They carry nothing until a takeover (ADR 0017).
 
 ## Invite flow (release builds)
 
@@ -32,13 +35,29 @@ Topology: a star. Every member has one link to the host; the host relays chat an
 A link that dies for good is not restarted: the seat is kept for 5 minutes and the host
 re-invites.
 
+## Succession (ADR 0017)
+
+1. The main host sends the line (`Command::Line`). The first one or two successors also get
+   the room rules (`Command::Succession`).
+2. Members open standby links to the successors above them. The signals travel through the
+   main host (`Standby`), which relays only pairs in the line.
+3. Hand-over: `HostTransfer`, then the new host's `Takeover` on the standby links. Crash: the
+   successor ranked r waits until its host link has been silent for grace × (r + 1), then
+   sends `Takeover` with a signed proof, and members reply with `TakeoverAnswer`.
+4. Fencing: every envelope carries the term. A member answers an old host's frames with
+   `Fenced` and the proof, and the old host steps down.
+
+Co-hosts send `HostAction` to the main host, which checks the sender and the target. A
+co-host's files and torrent metadata go to the main host first (`StageRequest`,
+`StageChunk`), then to everyone.
+
 ## Data channels
 
 | Channel | Use |
 |---|---|
 | Reliable | Control and chat messages |
 | Unreliable | Heartbeats and clock pings |
-| Bulk | External-file chunks (subtitles and audio picked by the host), torrent metadata |
+| Bulk | External-file chunks (subtitles and audio picked by a host), torrent metadata, a co-host's staged file |
 
 The main video is never sent: everyone plays their own copy (identified by size, duration
 and a BLAKE3 sample hash) or the same torrent.
@@ -53,11 +72,16 @@ and a BLAKE3 sample hash) or the same torrent.
 | Chat | `ChatSend`, `Chat`, `ChatRejected`, `Command` (delete, clear, mute, unmute) |
 | Files | `FileRequest`, `FileChunk`, `FileHave`, `FileCancel`, `FileWithheld` |
 | Torrents | `TorrentMetaRequest`, `TorrentMeta` (only for the room's announced infohash) |
+| Succession | `Command::Line`, `Command::Succession`, `Standby`, `Takeover`, `TakeoverAnswer`, `Fenced`, `HostTransfer` |
+| Co-hosts | `HostAction`, `StageRequest`, `StageChunk`, `Command::CoHostView`; `MemberInfo.cohost` |
 
 Every frame is checked in this order:
 1. size (64 KiB at most);
-2. version (`PROTOCOL_VERSION` = 4; a different version is refused; 4 added "wait for everyone" to the host handover and the successor state);
-3. validation (string, list and chunk limits, `crates/protocol/src/limits.rs`).
+2. version (`PROTOCOL_VERSION` = 7; a different version is refused with a message on both
+   sides; 4 added "wait for everyone", 5 the member limit, 6 succession and the term, 7
+   co-hosts);
+3. term (fencing, ADR 0017): a frame from a host with an older term is answered with `Fenced`;
+4. validation (string, list and chunk limits, `crates/protocol/src/limits.rs`).
 
 Fuzz-style tests: `crates/protocol/tests/fuzz.rs`.
 

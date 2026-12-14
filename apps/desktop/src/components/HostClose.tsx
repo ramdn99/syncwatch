@@ -4,7 +4,7 @@ import { ROOM_TEXT } from '../strings/room';
 import { Icon } from '../ui/icons';
 
 /**
- * Closing the window while hosting a room with members (ADR 0016): hand the room over to the
+ * Closing the window while hosting a room with members (ADR 0017): hand the room over to the
  * next host and quit (default), end it for everyone, or cancel. Shown only when the setting
  * "Ask before closing while hosting" is on; the native side decides.
  */

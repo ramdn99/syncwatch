@@ -73,11 +73,14 @@ Release builds connect with **manual invites**:
 | Many members | One code for everyone | One invite per member (single use) |
 | Reconnect after a real outage | Automatic (ICE restart through signaling) | Short outages recover by themselves (ICE consent). After 30 s of silence, or when the link closes, the member's session ends. The host clicks **Re-invite** on that member: an invite bound to their identity, and their seat is kept for 5 minutes (configurable). |
 | Late join | Code at any time | An invite from the host at any time (same flow) |
-| Host transfer ("Make host") | Members reconnect to the new host through signaling | Not available in invite rooms yet: the session refuses it with a message |
-| Host succession (host crashed) | A member takes over; the others reconnect through signaling | Not available: when the host is gone, members see "connection lost". Fallback documented in the user guide: the room ends; someone creates a new room and invites the others again |
+| Host transfer ("Make host") | Members reconnect to the new host through signaling | Since 2026-12-14 (ADR 0017): hand-over to the next host in line, over its standby links |
+| Host succession (host crashed) | A member takes over; the others reconnect through signaling | Since 2026-12-14 (ADR 0017): the next in line takes over after the grace period, over standby links; fencing with a signed proof |
 | Room code | Short, shareable | A room name for display only |
 
 ### Standby links for succession: not built (honest status)
+
+**Superseded 2026-12-14:** standby links, takeover and fencing are built; see ADR 0017. The
+original note follows.
 
 The plan was to pre-establish standby links between the designated successor and every
 member, with the host relaying the handshakes over its data channels. Not built in this

@@ -166,7 +166,7 @@ pub enum UiAction {
     /// The room's member limit (one of `limits::MEMBER_LIMITS`, never below the seats taken).
     SetMaxMembers(u8),
     MakeHost(MemberId),
-    /// Main host only: make a member a co-host, or remove the status (ADR 0016).
+    /// Main host only: make a member a co-host, or remove the status (ADR 0017).
     SetCoHost {
         member: MemberId,
         on: bool,

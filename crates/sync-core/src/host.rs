@@ -31,7 +31,7 @@ pub struct HostConfig {
     pub max_cohosts: Option<u8>,
 }
 
-/// A co-host's external file on its way to the main host (the extra hop, ADR 0016).
+/// A co-host's external file on its way to the main host (the extra hop, ADR 0017).
 #[derive(Debug, Clone)]
 struct Stage {
     kind: ExternalKind,
@@ -434,7 +434,7 @@ impl HostMachine {
         out.into_vec()
     }
 
-    /// Co-hosts see the room settings in their Host controls (sent on change, ADR 0016).
+    /// Co-hosts see the room settings in their Host controls (sent on change, ADR 0017).
     fn update_cohost_views(&mut self, out: &mut Out) {
         let v = CoHostView {
             default_permissions: self.default_perms,
@@ -461,7 +461,7 @@ impl HostMachine {
         self.succession_line().first().map(|e| e.id)
     }
 
-    /// The line of succession (ADR 0016): the connected members in the order they would take
+    /// The line of succession (ADR 0017): the connected members in the order they would take
     /// over. Longest present first (member ids grow with each new person, and a member that
     /// reconnects keeps its seat and so its place).
     pub fn succession_line(&self) -> Vec<LineEntry> {
@@ -475,7 +475,7 @@ impl HostMachine {
                 .iter()
                 .filter(|(id, e)| e.connected && **id != self.me)
         };
-        // Co-hosts first, by seniority (ADR 0016), then everyone else, longest present first.
+        // Co-hosts first, by seniority (ADR 0017), then everyone else, longest present first.
         let mut line: Vec<LineEntry> = self
             .cohosts
             .iter()
@@ -491,7 +491,7 @@ impl HostMachine {
 
     /// The successors that keep standby links: the first two while the room has at most
     /// `STANDBY_TWO_UP_TO` members besides the host, otherwise only the first (each one
-    /// costs every member one more idle connection; ADR 0016 has the numbers).
+    /// costs every member one more idle connection; ADR 0017 has the numbers).
     pub fn standby_successors(&self) -> Vec<LineEntry> {
         let mut line = self.succession_line();
         let k = if line.len() <= STANDBY_TWO_UP_TO {
@@ -574,7 +574,7 @@ impl HostMachine {
 
     /// Keeps the line of succession known to everyone (sent on change, and to every member
     /// that joins or comes back) and the standby successors up to date with the room rules
-    /// (sent on every change and to every new successor). ADR 0016.
+    /// (sent on every change and to every new successor). ADR 0017.
     fn update_successor(&mut self, out: &mut Out) {
         let next = self.standby_successors();
         let connected: BTreeSet<MemberId> = self
@@ -1564,7 +1564,7 @@ impl HostMachine {
         }
     }
 
-    /// Main host: promote a member to co-host or demote one (ADR 0016).
+    /// Main host: promote a member to co-host or demote one (ADR 0017).
     fn set_cohost(&mut self, m: MemberId, on: bool, out: &mut Out) {
         let Some(identity) = self.members.get(&m).map(|e| e.identity) else {
             return;
@@ -1804,7 +1804,7 @@ impl HostMachine {
             return;
         };
         let mut members = self.member_infos();
-        // The former host stays as a co-host (ADR 0016); the new host leaves the co-host list.
+        // The former host stays as a co-host (ADR 0017); the new host leaves the co-host list.
         let mut cohosts = vec![self.cfg.identity];
         cohosts.extend(self.cohosts.iter().filter(|i| **i != target.identity));
         for info in &mut members {

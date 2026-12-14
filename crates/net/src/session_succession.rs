@@ -1,4 +1,4 @@
-//! Host succession without a server (ADR 0016): the line of succession, standby links,
+//! Host succession without a server (ADR 0017): the line of succession, standby links,
 //! takeover and fencing. Part of [`super::RoomSession`]; manual-invite rooms only (the dev
 //! signaling server keeps its own succession, ADR 0007).
 //!

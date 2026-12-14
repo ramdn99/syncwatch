@@ -24,11 +24,11 @@ export interface AppPrefs {
   seatKeepMins: number;
   /** Members including the host a new room admits (2, 4, 8, 12 or 16). */
   maxMembers: number;
-  /** Invite rooms: silence before the next host takes over, seconds (ADR 0016). */
+  /** Invite rooms: silence before the next host takes over, seconds (ADR 0017). */
   successionGraceSecs: number;
   /** Closing the window while hosting asks first. */
   askBeforeCloseHosting: boolean;
-  /** Most co-hosts at once; 0 = no limit (ADR 0016). */
+  /** Most co-hosts at once; 0 = no limit (ADR 0017). */
   maxCohosts: number;
   /** Check GitHub for a newer release at start (Milestone 9). */
   checkUpdates: boolean;

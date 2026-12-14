@@ -87,7 +87,7 @@ export function MembersPanel({
   return (
     <ul className="space-y-1 p-2" aria-label="Members">
       {members.map((m) => {
-        // A host (main or co-host) as the target: co-hosts may not act on it (ADR 0016).
+        // A host (main or co-host) as the target: co-hosts may not act on it (ADR 0017).
         const targetIsHost = m.isHost || !!m.cohost;
         const guard = !isMain && targetIsHost ? ROOM_TEXT.notOnHosts : undefined;
         const ask = (kind: 'make' | 'remove' | 'main') => (setMenuFor(null), setConfirm({ id: m.id, kind }));
