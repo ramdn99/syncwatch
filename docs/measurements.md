@@ -9,6 +9,7 @@ keyboard input.
 |---|---|
 | `SyncWatch-0.1.0-x64.msi` | 262.1 MB (274,829,312 bytes) |
 | of which the WebView2 offline installer | 205 MB (used only when Windows lacks WebView2) |
+| since 2026-12-14 (WebView2 bootstrapper instead, ADR 0015) | 58.8 MiB (61,657,088 bytes); bootstrapper 1.9 MB |
 | `SyncWatch-Portable-0.1.0-x64.zip` (not attached to releases) | 57.8 MB |
 
 The WebView2 installer is Microsoft's current one at build time (not pinned). Test builds made

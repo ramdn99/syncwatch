@@ -36,18 +36,24 @@ change is marked `SyncWatch:` in the file:
 Whether a standard (non-admin) user really gets no prompt has to be checked on a standard
 account; Windows Sandbox runs as an administrator (`docs/clean-machine-test.md`).
 
-### WebView2: offline installer embedded
+### WebView2: bootstrapper embedded (revised 2026-12-14)
 
-- `webviewInstallMode: offlineInstaller` embeds Microsoft's Evergreen standalone installer.
-  The MSI runs it only when no WebView2 runtime is registered, so no internet is needed.
-- **Cost:** 205 MB of the 262 MB MSI (SyncWatch 0.1.0).
-- **Not pinned by hash:** Microsoft's link always serves the current runtime.
-  `verify-package.ps1` instead checks that the embedded file is the one the bundler downloaded
-  and that it carries a valid Microsoft Authenticode signature.
-- **Alternative**, if size matters more than offline installs: `embedBootstrapper`. That makes
-  an MSI of about 58 MB, but it downloads the runtime during install (it needs internet, and
-  only when WebView2 is missing).
-- Windows 11 always has WebView2; Windows 10 usually does through Windows Update.
+- `webviewInstallMode: embedBootstrapper` embeds Microsoft's Evergreen bootstrapper
+  (`MicrosoftEdgeWebview2Setup.exe`, 1.9 MB). The MSI runs it only when no WebView2 runtime is
+  registered (`NOT(REMOVE OR INSTALLED_WEBVIEW2_VERSION)`, deferred, as the installing user);
+  it then downloads and installs the runtime, so that case needs internet.
+- **Why:** Windows 11 always has WebView2, and Windows 10 gets it through Windows Update, so
+  the offline installer almost never ran but made up 83% of the package: 295 MB of a 338.9 MiB
+  MSI by 2026-12-14 (205 MB of 262 MB at first; Microsoft's installer keeps growing). Every
+  install in Windows Sandbox also spent about 2 minutes checking those bytes.
+- **Size:** the MSI is now 58.8 MiB (61,657,088 bytes, 0.1.0 at 81ba122 plus this change); the
+  rest is libmpv (116 MB uncompressed) and syncwatch.exe (24 MB).
+- **Cost:** a Windows 10 PC without WebView2 and without internet cannot finish the install.
+  SyncWatch needs internet for rooms anyway.
+- **Not pinned by hash:** Microsoft's link always serves the current bootstrapper.
+  `verify-package.ps1` checks that the embedded file is the one the bundler downloaded, smaller
+  than 5 MB and signed by Microsoft (Authenticode), and that no offline installer is embedded.
+- **Before:** `offlineInstaller` (no internet needed, 205-295 MB).
 
 ### Upgrades
 
@@ -97,7 +103,7 @@ An MSI cannot easily ask a question during uninstall. So:
   embedded web assets.
 - **`default-config.toml`:** read only on the first start, as default settings. It never holds
   credentials or server addresses (a test and the package check).
-- **The WebView2 offline installer:** inside the MSI, as a binary that runs only when needed.
+- **The WebView2 bootstrapper:** inside the MSI, as a binary that runs only when needed.
 
 ### Build path and prerequisites
 

@@ -8,7 +8,7 @@
     - unpacks the MSI with an administrative install (msiexec /a: nothing is installed) and
       the zip, and checks the manifest: every required file is there, nothing unexpected;
     - MSI properties: per-user (ALLUSERS=2, MSIINSTALLPERUSER=1, limited privileges), the
-      fixed UpgradeCode, the version, and the embedded WebView2 offline installer with a valid
+      fixed UpgradeCode, the version, and the embedded WebView2 bootstrapper with a valid
       Microsoft Authenticode signature;
     - imports: only Windows system DLLs, the bundled libmpv and vulkan-1.dll
       (scripts/verify-imports.ps1 on the unpacked files);
@@ -46,7 +46,7 @@ try {
     $db = $wi.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $wi, @([string]$msi, 0))
     function Prop([string]$name) {
         $v = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @("SELECT Value FROM Property WHERE Property='$name'"))
-        $v.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $v, $null)
+        [void]$v.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $v, $null)
         $r = $v.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $v, $null)
         if ($r) { $r.GetType().InvokeMember('StringData', 'GetProperty', $null, $r, 1) } else { $null }
     }
@@ -57,21 +57,28 @@ try {
     $si = $db.GetType().InvokeMember('SummaryInformation', 'GetProperty', $null, $db, 0)
     $words = $si.GetType().InvokeMember('Property', 'GetProperty', $null, $si, 15)
     Result (($words -band 8) -eq 8) "no administrator rights requested (word count $words, limited privileges)"
-    # The embedded WebView2 offline installer, checked for Microsoft's signature.
-    $v = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @("SELECT Name, Data FROM Binary WHERE Name='MicrosoftEdgeWebView2RuntimeInstaller.exe'"))
-    $v.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $v, $null)
-    $r = $v.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $v, $null)
+    # WebView2 (ADR 0015, revised 2026-12-14): the Evergreen BOOTSTRAPPER is embedded (about
+    # 1.8 MB; it runs only when no WebView2 runtime is registered, and then downloads it), checked
+    # for Microsoft's signature. The 280 MB offline installer must not be in the package.
+    $binary = {
+        param([string]$name)
+        $v = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @("SELECT Name, Data FROM Binary WHERE Name='$name'"))
+        [void]$v.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $v, $null)
+        $v.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $v, $null)
+    }
+    $r = & $binary 'MicrosoftEdgeWebview2Setup.exe'
     if ($r) {
         $size = $r.GetType().InvokeMember('DataSize', 'GetProperty', $null, $r, 2)
         # The bundler embeds the file it downloaded into target\release\wix: same size, and
         # signed by Microsoft.
-        $src = Get-ChildItem (Join-Path $repo 'target\release\wix') -Recurse -Filter 'MicrosoftEdgeWebView2RuntimeInstaller*.exe' -ErrorAction SilentlyContinue | Where-Object Length -EQ $size | Select-Object -First 1
+        $src = Get-ChildItem (Join-Path $repo 'target\release\wix') -Recurse -Filter 'MicrosoftEdgeWebview2Setup*.exe' -ErrorAction SilentlyContinue | Where-Object Length -EQ $size | Select-Object -First 1
         $sig = if ($src) { Get-AuthenticodeSignature $src.FullName } else { $null }
-        $ok = $src -and $src.Length -eq $size -and $sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -match 'O=Microsoft Corporation'
-        Result $ok "WebView2 offline installer embedded ($([int]($size / 1MB)) MB), the same file is signed by Microsoft ($($sig.Status))"
+        $ok = $src -and $src.Length -eq $size -and $size -lt 5MB -and $sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -match 'O=Microsoft Corporation'
+        Result $ok "WebView2 bootstrapper embedded ($([math]::Round($size / 1MB, 1)) MB), the same file is signed by Microsoft ($($sig.Status))"
     } else {
-        Result $false 'WebView2 offline installer embedded'
+        Result $false 'WebView2 bootstrapper embedded'
     }
+    Result (-not (& $binary 'MicrosoftEdgeWebView2RuntimeInstaller.exe')) 'no WebView2 offline installer in the MSI (embedBootstrapper, ADR 0015)'
     [void][Runtime.InteropServices.Marshal]::ReleaseComObject($db)
 
     # ---- unpack -----------------------------------------------------------------------------

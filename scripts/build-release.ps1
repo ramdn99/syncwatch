@@ -12,7 +12,7 @@
      notices, mpv/FFmpeg/libass, fonts, Vulkan, Lucide, and the Rust crate report from
      cargo-about).
   3. Runs `tauri build --bundles msi` with a generated config overlay that adds those files as
-     resources (per-user MSI template in src-tauri\wix, WebView2 offline installer embedded).
+     resources (per-user MSI template in src-tauri\wix, WebView2 bootstrapper embedded, ADR 0015).
   4. Writes, under dist\release\<version>:
        SyncWatch-<version>-x64.msi
        SyncWatch-Portable-<version>-x64.zip  (an extra artifact; not attached to releases)

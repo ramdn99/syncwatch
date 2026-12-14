@@ -9,12 +9,12 @@ and known limits.
 
 1. Download `SyncWatch-<version>-x64.msi` from the latest release on
    https://github.com/ramdn99/syncwatch/releases.
-2. Run it. It takes a few seconds (in Windows Sandbox it took about 5 minutes, because the
-   sandbox checks the unsigned 337 MB package slowly; a normal PC does not). It installs for
-   your Windows user only, into
+2. Run it (about 60 MB). It takes a few seconds. It installs for your Windows user only, into
    `%LOCALAPPDATA%\Programs\SyncWatch`, and asks for no administrator rights. Everything
-   SyncWatch needs is inside, including the player and, if Windows lacks it, the WebView2
-   runtime.
+   SyncWatch needs is inside, including the player. SyncWatch also needs Microsoft's WebView2
+   runtime: Windows 11 always has it, and Windows 10 gets it through Windows Update. Only if
+   it is missing does the installer download it from Microsoft, which needs an internet
+   connection.
 3. **Windows SmartScreen** may say "Windows protected your PC", because the installer is not
    code-signed. Click **More info**, check that the app is SyncWatch, then **Run anyway**.
    To check the download first, compare its SHA-256 with the release's `SHA256SUMS`:

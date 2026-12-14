@@ -16,8 +16,9 @@ so your own SyncWatch data (`%LOCALAPPDATA%\SyncWatch`, your relay setup) is nev
   your normal PC as the other side: run your development build there (it uses
   `SyncWatch-dev-*` folders in debug builds), or a second PC.
 - **The no-WebView2 path is unproven.** Windows 11 (and so its sandbox) already has the
-  WebView2 runtime. The MSI's embedded offline installer only runs where WebView2 is
-  missing, which needs a Windows 10 machine without it. That was ruled out of scope (no
+  WebView2 runtime. The MSI's embedded bootstrapper (which downloads the runtime) only runs
+  where WebView2 is missing, which needs a Windows 10 machine without it. The automated test
+  checks that it did NOT run in the sandbox. That was ruled out of scope (no
   Windows 10, ISO or Hyper-V).
 - **The sandbox has a system `vulkan-1.dll`, even with vGPU disabled.** The first automated
   run logged `vulkan=System`. So the bundled loader is proven by forcing it
@@ -142,7 +143,7 @@ about 123 s in Windows Installer's "software restriction policy" check before th
 opens. That includes the fresh install, the reinstall and the in-app upgrade. The upgrade
 itself then takes about 1 s. The time on a normal PC is not measured. Code signing or a
 smaller MSI (the WebView2 bootstrapper instead of the offline installer, ADR 0015) are the
-ways to shorten it. What the user sees on screen during that wait has not been checked.
+ways to shorten it; the bootstrapper is used since 2026-12-14 (58.8 MiB MSI). What the user sees on screen during that wait has not been checked.
 **Measured by the maintainer (2026-11-20):**
 - the release MSI took about 5 minutes to install in the Sandbox;
 - the same MSI took a few seconds on the real PC.
