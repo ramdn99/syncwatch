@@ -433,7 +433,9 @@ pwsh -NoProfile -File scripts/verify-package.ps1 -Dir dist\release\<version>
 The check covers:
 - the files in the MSI and the zip (unpacked; nothing is installed);
 - the per-user properties and the fixed UpgradeCode;
-- that the embedded WebView2 installer carries Microsoft's signature;
+- that the embedded WebView2 bootstrapper carries Microsoft's signature;
+- the install folder custom action (crates/msi-actions, embedded, never installed), its
+  sequence positions and dialog events (ADR 0015);
 - imports, the TLS tree and the real Metered values (never shown);
 - `SHA256SUMS` and the sizes.
 
@@ -445,5 +447,6 @@ Silent install and uninstall (for tests):
 ```
 msiexec /i SyncWatch-0.1.0-x64.msi /qn
 msiexec /i SyncWatch-0.1.0-x64.msi /qn INSTALLDESKTOPSHORTCUT=0
+msiexec /i SyncWatch-0.1.0-x64.msi /qn INSTALLDIR="D:\Apps"
 msiexec /x SyncWatch-0.1.0-x64.msi /qn REMOVEUSERDATA=1
 ```

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SyncWatch: English texts for the MSI dialogs (ADR 0015). tauri-bundler adds its own strings
+  (LaunchApp, TauriLanguage, ...) that are missing here. These override WixUI's texts so the
+  folder page explains the folder rule and the Ready page shows the exact folder.
+-->
+<WixLocalization Culture="en-us" xmlns="http://schemas.microsoft.com/wix/2006/localization">
+  <String Id="InstallDirDlgDescription">Click Next to use this folder, or Change to choose another.</String>
+  <String Id="InstallDirDlgFolderLabel">Install [ProductName] in this folder. A folder you choose gets a SyncWatch folder inside it, unless it is already named SyncWatch.</String>
+  <String Id="VerifyReadyDlgInstallText">[ProductName] will be installed in [INSTALLDIR]   Click Install to begin, Back to go back, or Cancel to exit.</String>
+</WixLocalization>

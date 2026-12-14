@@ -9,6 +9,7 @@ members = [
   "crates/syncwatch-sim",
   "crates/signaling-server",
   "crates/torrent",
+  "crates/msi-actions",
   "apps/desktop/src-tauri",
 ]
 

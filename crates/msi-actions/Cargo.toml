@@ -1,0 +1,23 @@
+[package]
+name = "syncwatch-msi-actions"
+description = "Windows Installer custom actions for the SyncWatch MSI: the install folder rule (ADR 0015)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# cdylib: the DLL embedded in the MSI's Binary table (never installed). rlib: the unit tests.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_System_ApplicationInstallationAndServicing",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_UI_Shell",
+] }
+
+[lints]
+workspace = true

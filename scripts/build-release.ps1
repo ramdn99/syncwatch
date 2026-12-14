@@ -13,6 +13,11 @@
      cargo-about).
   3. Runs `tauri build --bundles msi` with a generated config overlay that adds those files as
      resources (per-user MSI template in src-tauri\wix, WebView2 bootstrapper embedded, ADR 0015).
+     Before that it builds the install-folder custom action DLL (crates/msi-actions) into
+     target\msi-actions (tauri-bundler installs every DLL found in target\release, so it must not
+     be there) and writes a copy of the WiX template with the DLL's absolute path in place of
+     $(env.SYNCWATCH_MSI_ACTIONS) (tauri-bundler runs candle without our environment). The DLL is
+     embedded in the MSI's Binary table, never installed.
   4. Writes, under dist\release\<version>:
        SyncWatch-<version>-x64.msi
        SyncWatch-Portable-<version>-x64.zip  (an extra artifact; not attached to releases)
@@ -100,13 +105,25 @@ Get-ChildItem (Join-Path $cache 'licenses') -File | Copy-Item -Destination $lic
 Copy-Item third_party\licenses\lucide-react-LICENSE.txt $lic
 Step 'cargo-about' { cargo about generate --manifest-path apps/desktop/src-tauri/Cargo.toml about.hbs -o (Join-Path $lic 'rust-crates.html') }
 
+# ---- install folder custom action (embedded in the MSI's Binary table, never installed) ------
+$caDir = Join-Path $repo 'target\msi-actions'
+Step 'msi-actions' { cargo build --release --locked -p syncwatch-msi-actions --target-dir $caDir }
+$caDll = Join-Path $caDir 'release\syncwatch_msi_actions.dll'
+if (-not (Test-Path $caDll)) { Write-Host "Missing $caDll" -ForegroundColor Red; exit 1 }
+# A workspace release build leaves a copy next to syncwatch.exe, and tauri-bundler would install it.
+Remove-Item (Join-Path $repo 'target\release\syncwatch_msi_actions.dll') -Force -ErrorAction SilentlyContinue
+$wxsTemplate = Get-Content (Join-Path $repo 'apps\desktop\src-tauri\wix\main.wxs') -Raw
+if (-not $wxsTemplate.Contains('$(env.SYNCWATCH_MSI_ACTIONS)')) { Write-Host 'main.wxs: no $(env.SYNCWATCH_MSI_ACTIONS) to fill in' -ForegroundColor Red; exit 1 }
+$wxsPath = Join-Path $caDir 'main.wxs'
+[IO.File]::WriteAllText($wxsPath, $wxsTemplate.Replace('$(env.SYNCWATCH_MSI_ACTIONS)', $caDll), [Text.UTF8Encoding]::new($false))
+
 # ---- tauri build -----------------------------------------------------------------------------
 $resources = [ordered]@{}
 Get-ChildItem $stage -Recurse -File | ForEach-Object {
     $rel = [IO.Path]::GetRelativePath($stage, $_.FullName).Replace('\', '/')
     $resources[$_.FullName.Replace('\', '/')] = $rel
 }
-$overlay = [ordered]@{ version = $version; bundle = [ordered]@{ active = $true; resources = $resources } }
+$overlay = [ordered]@{ version = $version; bundle = [ordered]@{ active = $true; resources = $resources; windows = @{ wix = @{ template = $wxsPath } } } }
 $signing = $UpdaterKey -ne ''
 if ($signing -and -not (Test-Path $UpdaterKey)) { Write-Host "Updater key not found: $UpdaterKey" -ForegroundColor Red; exit 1 }
 $overlayPath = Join-Path $stage 'tauri.release.json'

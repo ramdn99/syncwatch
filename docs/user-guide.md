@@ -9,18 +9,37 @@ and known limits.
 
 1. Download `SyncWatch-<version>-x64.msi` from the latest release on
    https://github.com/ramdn99/syncwatch/releases.
-2. Run it (about 60 MB). It takes a few seconds. It installs for your Windows user only, into
-   `%LOCALAPPDATA%\Programs\SyncWatch`, and asks for no administrator rights. Everything
-   SyncWatch needs is inside, including the player. SyncWatch also needs Microsoft's WebView2
-   runtime: Windows 11 always has it, and Windows 10 gets it through Windows Update. Only if
-   it is missing does the installer download it from Microsoft, which needs an internet
-   connection.
+2. Run it (about 60 MB). It installs for your Windows user only and asks for no administrator
+   rights. Everything SyncWatch needs is inside, including the player. SyncWatch also needs
+   Microsoft's WebView2 runtime: Windows 11 always has it, and Windows 10 gets it through
+   Windows Update. Only if it is missing does the installer download it from Microsoft, which
+   needs an internet connection.
 3. **Windows SmartScreen** may say "Windows protected your PC", because the installer is not
    code-signed. Click **More info**, check that the app is SyncWatch, then **Run anyway**.
    To check the download first, compare its SHA-256 with the release's `SHA256SUMS`:
 
 ```
 Get-FileHash $HOME\Downloads\SyncWatch-0.1.0-x64.msi -Algorithm SHA256
+```
+
+4. **Choose the folder.** The **Destination Folder** page shows where SyncWatch goes; the
+   default is `%LOCALAPPDATA%\Programs\SyncWatch`. To use another place, click **Change...**
+   and pick a folder:
+   - SyncWatch goes into a **SyncWatch** folder inside the folder you pick: `D:\Apps` becomes
+     `D:\Apps\SyncWatch`, and `D:\` becomes `D:\SyncWatch`;
+   - a folder that is already named SyncWatch is used as it is (`D:\Apps\SyncWatch`);
+   - the field shows the exact folder, and the **Ready to install** page repeats it before you
+     click **Install**;
+   - refused, with a message, so you can pick again: folders that need administrator rights
+     (Program Files, Windows, `C:\` itself), network folders, CD/DVD drives, any folder you
+     can't write to, and SyncWatch's own settings folder (`%LOCALAPPDATA%\SyncWatch`).
+
+   Updates always install into the same folder (the installer remembers it for your Windows
+   user), so there is never a second copy. A silent install can name the folder; the same rule
+   applies:
+
+```
+msiexec /i SyncWatch-0.1.0-x64.msi INSTALLDIR="D:\Apps" /qn
 ```
 
 ### Updates
@@ -42,6 +61,9 @@ Get-FileHash $HOME\Downloads\SyncWatch-0.1.0-x64.msi -Algorithm SHA256
 
 - **Windows Settings, Apps, Installed apps, SyncWatch, Uninstall** removes the program. Your
   settings, relay setup and torrent cache stay, so a later install picks them up.
+- Uninstalling removes only the files the installer put there. If you installed into a folder
+  that already held files of yours, those files and the folder stay; a SyncWatch folder that
+  the installer created is removed.
 - **To remove your data as well:** first use Settings, About, **Remove all my SyncWatch
   data...** in SyncWatch. It deletes the data folder (`%LOCALAPPDATA%\SyncWatch`: settings,
   the relay setup, logs, the torrent cache) and the two SyncWatch entries in Windows

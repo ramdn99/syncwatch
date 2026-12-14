@@ -79,6 +79,36 @@ try {
         Result $false 'WebView2 bootstrapper embedded'
     }
     Result (-not (& $binary 'MicrosoftEdgeWebView2RuntimeInstaller.exe')) 'no WebView2 offline installer in the MSI (embedBootstrapper, ADR 0015)'
+    # The install folder rule (ADR 0015, 2026-12-14): the custom action DLL from crates/msi-actions,
+    # run by the folder dialog and before the directories are resolved in both sequences.
+    $rows = {
+        param([string]$sql, [int]$n)
+        $v = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @($sql))
+        [void]$v.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $v, $null)
+        while ($r = $v.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $v, $null)) {
+            (1..$n | ForEach-Object { $r.GetType().InvokeMember('StringData', 'GetProperty', $null, $r, $_) }) -join '|'
+        }
+    }
+    $r = & $binary 'SwActions'
+    $dll = Join-Path $repo 'target\msi-actions\release\syncwatch_msi_actions.dll'
+    $dllSize = if ($r) { $r.GetType().InvokeMember('DataSize', 'GetProperty', $null, $r, 2) } else { -1 }
+    Result ($r -and (Test-Path $dll) -and (Get-Item $dll).Length -eq $dllSize) "install folder custom action embedded (SwActions, $dllSize bytes, the built crates/msi-actions DLL)"
+    $ca = @(& $rows "SELECT Action, Source, Target FROM CustomAction WHERE Source='SwActions'" 3)
+    Result ($ca -contains 'SwCheckFolder|SwActions|SwCheckFolder' -and $ca -contains 'SwApplyFolder|SwActions|SwApplyFolder') "install folder custom actions: $($ca -join ', ')"
+    $seq = {
+        param([string]$table, [string]$action)
+        $v = @(& $rows "SELECT Sequence FROM $table WHERE Action='$action'" 1)
+        if ($v.Count) { [int]$v[0] } else { -1 }
+    }
+    $okSeq = foreach ($t in 'InstallExecuteSequence', 'InstallUISequence') {
+        $a = & $seq $t $(if ($t -eq 'InstallUISequence') { 'SwCheckFolder' } else { 'SwApplyFolder' })
+        $a -gt (& $seq $t 'AppSearch') -and $a -lt (& $seq $t 'CostFinalize')
+    }
+    Result (-not ($okSeq -contains $false)) 'the folder rule runs after AppSearch and before CostFinalize in both sequences'
+    $ev = @(& $rows "SELECT Dialog_, Control_, Event, Argument FROM ControlEvent WHERE Argument='SwCheckFolder'" 4)
+    Result ($ev -contains 'InstallDirDlg|Next|DoAction|SwCheckFolder' -and $ev -contains 'BrowseDlg|OK|DoAction|SwCheckFolder') 'the folder dialog checks the folder on Next and after Browse'
+    $txt = @(& $rows "SELECT Text FROM Control WHERE Dialog_='VerifyReadyDlg' AND Control='InstallText'" 1)
+    Result ($txt.Count -eq 1 -and $txt[0] -match '\[INSTALLDIR\]') 'the Ready page shows the install folder'
     [void][Runtime.InteropServices.Marshal]::ReleaseComObject($db)
 
     # ---- unpack -----------------------------------------------------------------------------

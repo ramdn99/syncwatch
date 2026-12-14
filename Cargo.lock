@@ -5420,6 +5420,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "syncwatch-msi-actions"
+version = "0.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "syncwatch-net"
 version = "0.1.0"
 dependencies = [

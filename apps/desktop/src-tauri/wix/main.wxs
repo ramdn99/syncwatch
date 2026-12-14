@@ -8,7 +8,13 @@
   - the desktop shortcut is optional (INSTALLDESKTOPSHORTCUT, default 1);
   - uninstall can remove the user's data: msiexec /x ... REMOVEUSERDATA=1 runs
     syncwatch.exe with its cleanup option (CleanupUserData below) before the files are
-    removed.
+    removed;
+  - the install folder rule (2026-12-14): a picked folder gets a SyncWatch folder inside it unless
+    it is already named SyncWatch; admin-only, network and SyncWatch's data folders are refused
+    (custom action DLL crates/msi-actions; scripts/build-release.ps1 fills in its absolute path
+    for $(env.SYNCWATCH_MSI_ACTIONS), because tauri-bundler runs candle without our environment). The dialog flow is our own (SwUI_InstallDir below) instead of
+    WixUI_InstallDir, so the check runs before WixUI's path validation; upgrades skip the folder
+    dialog and keep the remembered folder (HKCU InstallDir).
 -->
 <?if $(sys.BUILDARCH)="x86"?>
     <?define Win64 = "no" ?>
@@ -107,28 +113,84 @@
         <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1"/>
         <CustomAction Id="LaunchApplication" Impersonate="yes" FileKey="Path" ExeCommand="[LAUNCHAPPARGS]" Return="asyncNoWait" />
 
-        <UI>
+        <!-- SyncWatch: the install folder rule (custom action DLL, crates/msi-actions). -->
+        <Binary Id="SwActions" SourceFile="$(env.SYNCWATCH_MSI_ACTIONS)" />
+        <CustomAction Id="SwCheckFolder" BinaryKey="SwActions" DllEntry="SwCheckFolder" Execute="immediate" Return="check" />
+        <CustomAction Id="SwApplyFolder" BinaryKey="SwActions" DllEntry="SwApplyFolder" Execute="immediate" Return="check" />
+        <!-- A folder given on the command line (INSTALLDIR=...) or remembered in HKCU: the rule
+             applies before the directories are resolved. Silent installs and the in-app update
+             only run the execute sequence, where SwApplyFolder also refuses bad folders. -->
+        <InstallUISequence>
+            <Custom Action="SwCheckFolder" After="AppSearch">NOT Installed</Custom>
+        </InstallUISequence>
+        <SetProperty Id="INSTALLDIR" Value="[SwFolderFinal]" After="SwCheckFolder" Sequence="ui">NOT Installed AND SwFolderFinal</SetProperty>
+        <InstallExecuteSequence>
+            <Custom Action="SwApplyFolder" After="AppSearch">NOT Installed</Custom>
+        </InstallExecuteSequence>
+
+        <UI Id="SwUI_InstallDir">
+            <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+            <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+            <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+            <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+            <Property Id="WixUI_Mode" Value="InstallDir" />
+            <Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR" />
+            <Property Id="ARPNOMODIFY" Value="1" />
+
+            <DialogRef Id="BrowseDlg" />
+            <DialogRef Id="DiskCostDlg" />
+            <DialogRef Id="ErrorDlg" />
+            <DialogRef Id="FatalError" />
+            <DialogRef Id="FilesInUse" />
+            <DialogRef Id="MsiRMFilesInUse" />
+            <DialogRef Id="PrepareDlg" />
+            <DialogRef Id="ProgressDlg" />
+            <DialogRef Id="ResumeDlg" />
+            <DialogRef Id="UserExit" />
+            <DialogRef Id="InvalidDirDlg" />
+
+            <!-- A refused folder: the message from the custom action, then back to the folder. -->
+            <Dialog Id="SwFolderRefusedDlg" Width="260" Height="105" Title="!(loc.InvalidDirDlg_Title)">
+                <Control Id="Icon" Type="Icon" X="15" Y="15" Width="24" Height="24" FixedSize="yes" IconSize="32" Text="WixUI_Ico_Exclam" />
+                <Control Id="Text" Type="Text" X="48" Y="15" Width="197" Height="60" Text="[SwFolderError]" />
+                <Control Id="OK" Type="PushButton" X="102" Y="82" Width="56" Height="17" Default="yes" Cancel="yes" Text="!(loc.WixUIOK)">
+                    <Publish Event="EndDialog" Value="Return">1</Publish>
+                </Control>
+            </Dialog>
+
+            <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999">1</Publish>
             <!-- launch app checkbox -->
             <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApplication">WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed</Publish>
 
-            <Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR" />
+            <!-- No license page. An upgrade keeps the remembered folder: no folder page. -->
+            <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg">NOT Installed AND NOT WIX_UPGRADE_DETECTED</Publish>
+            <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg">(NOT Installed AND WIX_UPGRADE_DETECTED) OR (Installed AND PATCH)</Publish>
+            <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg">1</Publish>
 
-            {{#unless license}}
-            <!-- Skip license dialog -->
-            <Publish Dialog="WelcomeDlg"
-                     Control="Next"
-                     Event="NewDialog"
-                     Value="InstallDirDlg"
-                     Order="2">1</Publish>
-            <Publish Dialog="InstallDirDlg"
-                     Control="Back"
-                     Event="NewDialog"
-                     Value="WelcomeDlg"
-                     Order="2">1</Publish>
-            {{/unless}}
+            <!-- Next: the rule (the field then shows the final folder), the refusal message, or on. -->
+            <Publish Dialog="InstallDirDlg" Control="Next" Event="DoAction" Value="SwCheckFolder" Order="1">1</Publish>
+            <Publish Dialog="InstallDirDlg" Control="Next" Property="INSTALLDIR" Value="[SwFolderFinal]" Order="2">SwFolderFinal</Publish>
+            <Publish Dialog="InstallDirDlg" Control="Next" Event="SpawnDialog" Value="SwFolderRefusedDlg" Order="3">SwFolderError</Publish>
+            <Publish Dialog="InstallDirDlg" Control="Next" Event="SetTargetPath" Value="[WIXUI_INSTALLDIR]" Order="4">NOT SwFolderError</Publish>
+            <Publish Dialog="InstallDirDlg" Control="Next" Event="DoAction" Value="WixUIValidatePath" Order="5">NOT SwFolderError AND NOT WIXUI_DONTVALIDATEPATH</Publish>
+            <Publish Dialog="InstallDirDlg" Control="Next" Event="SpawnDialog" Value="InvalidDirDlg" Order="6"><![CDATA[NOT SwFolderError AND NOT WIXUI_DONTVALIDATEPATH AND WIXUI_INSTALLDIR_VALID<>"1"]]></Publish>
+            <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="7">NOT SwFolderError AND (WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID="1")</Publish>
+            <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Property="_BrowseProperty" Value="[WIXUI_INSTALLDIR]" Order="1">1</Publish>
+            <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Event="SpawnDialog" Value="BrowseDlg" Order="2">1</Publish>
+            <!-- Browse, OK: the field shows the final folder at once. -->
+            <Publish Dialog="BrowseDlg" Control="OK" Event="DoAction" Value="SwCheckFolder" Order="3">1</Publish>
+            <Publish Dialog="BrowseDlg" Control="OK" Property="INSTALLDIR" Value="[SwFolderFinal]" Order="4">SwFolderFinal</Publish>
+
+            <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="InstallDirDlg" Order="1">NOT Installed AND NOT WIX_UPGRADE_DETECTED</Publish>
+            <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2">Installed AND NOT PATCH</Publish>
+            <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2">(NOT Installed AND WIX_UPGRADE_DETECTED) OR (Installed AND PATCH)</Publish>
+
+            <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg">1</Publish>
+            <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
+            <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
+            <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg">1</Publish>
         </UI>
-
-        <UIRef Id="WixUI_InstallDir" />
+        <UIRef Id="WixUI_Common" />
 
         <Directory Id="TARGETDIR" Name="SourceDir">
             <Directory Id="DesktopFolder" Name="Desktop">

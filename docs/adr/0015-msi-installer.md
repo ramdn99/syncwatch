@@ -36,6 +36,66 @@ change is marked `SyncWatch:` in the file:
 Whether a standard (non-admin) user really gets no prompt has to be checked on a standard
 account; Windows Sandbox runs as an administrator (`docs/clean-machine-test.md`).
 
+### Install folder (2026-12-14)
+
+**Before:** the wizard already had WixUI's "Destination Folder" page (default
+`%LOCALAPPDATA%\Programs\SyncWatch\`), but it used the picked folder as is: picking `D:\Apps`
+put the files loose in `D:\Apps`, and nothing stopped Program Files (the per-user install would
+then fail half-way with an access error).
+
+**The rule** (`crates/msi-actions/src/rule.rs`, unit-tested):
+- a picked folder gets a `SyncWatch` folder inside it: `D:\Apps` -> `D:\Apps\SyncWatch`,
+  `D:\` -> `D:\SyncWatch`;
+- a folder already named `SyncWatch` (any case, trailing backslash or not) is used as is:
+  `D:\Apps\syncwatch\` -> `D:\Apps\syncwatch`. The rule is idempotent, so applying it again
+  (the Next button, the execute sequence, an update) never adds a second folder;
+- refused, with a message, and the user picks again: Program Files and Program Files (x86) (from
+  the shell's known folders: in a per-user install the MSI's own `ProgramFiles64Folder` points
+  to `%LOCALAPPDATA%\Programs`), the Windows folder, the root of the system drive
+  (`C:\SyncWatch`), network (UNC) and device (`\\?\`) paths, mapped network and CD/DVD drives,
+  missing drives, relative paths, invalid names, paths over 200 characters, SyncWatch's own data
+  folder (`%LOCALAPPDATA%\SyncWatch`, which `REMOVEUSERDATA=1` deletes), a folder holding a
+  portable copy (`portable.flag`), and any folder this user cannot write to (a test folder is
+  created and removed in the nearest existing folder). Nothing here can trigger UAC: the package
+  still asks for no elevation, and a refused folder never reaches the install.
+
+**Where it runs:** a custom action DLL (`crates/msi-actions`, Rust, static CRT, imports only
+system DLLs). It sits in the MSI's Binary table and is never installed:
+- `SwCheckFolder` runs in the dialogs. On the folder page, **Change...** then OK, and **Next**,
+  put the final path into the field (a Property control event, so the field refreshes).
+  **Next** on a refused folder shows the message (`SwFolderRefusedDlg`) and stays on the page.
+  The Ready page says "SyncWatch will be installed in <folder>" before **Install**.
+- `SwApplyFolder` runs in the execute sequence, after AppSearch and before CostFinalize. It
+  applies the rule to `INSTALLDIR` from the command line (`msiexec /i ... INSTALLDIR=D:\Apps
+  /qn`) or from the remembered value. On a refused folder it fails the install (exit 1603) with
+  the message in the log.
+- The dialog flow is our own `SwUI_InstallDir` (in `main.wxs`) instead of WixUI_InstallDir,
+  because WixUI's Next button rows cannot be reordered around a check. It uses the same WixUI
+  dialogs, and only the folder page's texts and the Ready text change (`wix/en-US.wxl`).
+
+**Remembered folder:** `HKCU\Software\SyncWatch\SyncWatch\InstallDir`, a per-user value that
+the template already wrote and read back with AppSearch. Effects:
+- The in-app update (`msiexec /i <msi> /passive AUTOLAUNCHAPP=True`, no folder given) and a
+  manual upgrade install into the remembered folder. In the wizard, an upgrade skips the folder
+  page (`WIX_UPGRADE_DETECTED`), so it cannot move or duplicate SyncWatch. The major upgrade
+  then leaves exactly one product and one Apps entry.
+- Repair and uninstall use the installed product's own folder.
+
+**Uninstall:** Windows Installer removes only the files it installed, and the install folder
+only when it is empty (`RemoveFolder`). In a chosen folder that already held the user's files,
+those files and the folder stay. A folder the installer created is removed.
+
+**Build:** tauri-bundler starts candle with a cleared environment, and it installs every DLL
+it finds next to `syncwatch.exe` in `target\release`. So `build-release.ps1` builds the
+DLL into `target\msi-actions`, deletes any copy from `target\release`, and writes a copy of
+`main.wxs` with the DLL's absolute path in place of `$(env.SYNCWATCH_MSI_ACTIONS)`.
+`verify-package.ps1` checks:
+- the embedded DLL is the one just built;
+- both custom actions are present and in the right sequence positions;
+- the dialog events are there;
+- the Ready text shows `[INSTALLDIR]`;
+- the installed files are only the expected ones.
+
 ### WebView2: bootstrapper embedded (revised 2026-12-14)
 
 - `webviewInstallMode: embedBootstrapper` embeds Microsoft's Evergreen bootstrapper
