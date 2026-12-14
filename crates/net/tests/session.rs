@@ -82,6 +82,7 @@ fn cfg(name: &str, seed: u8) -> SessionConfig {
         gate_timeout_us: None,
         handshake: syncwatch_net::handshake::HandshakeMode::Signaling,
         succession_grace_us: DEFAULT_SUCCESSION_GRACE_US,
+        max_cohosts: None,
     }
 }
 
@@ -2748,4 +2749,95 @@ fn ban_list_mutes_lock_limit_and_chat_survive_a_crash_takeover() {
     // Cem is still muted under the new host.
     chat(&mut w, c, "am I muted?");
     assert!(!w.chats(a).contains(&"am I muted?".to_owned()));
+}
+
+// ------------------------------------------------------------------ co-hosts (ADR 0016) -------
+
+#[test]
+fn a_cohost_comes_first_in_the_line_and_takes_over_after_a_crash() {
+    let (mut w, h, ms) = invite_room(&["Ana", "Ben", "Cem"]);
+    let (a, b, c) = (ms[0], ms[1], ms[2]);
+    let cem = w
+        .members(h)
+        .into_iter()
+        .find(|i| i.display_name == "Cem")
+        .unwrap()
+        .id;
+    w.ui_action(
+        h,
+        UiAction::SetCoHost {
+            member: cem,
+            on: true,
+        },
+    );
+    // The standby links follow the new line: Cem first, then Ana.
+    w.run_for(4_000_000);
+    assert!(
+        w.members(a)
+            .iter()
+            .any(|i| i.display_name == "Cem" && i.cohost)
+    );
+    assert_eq!(standby(&w, c), (2, 2), "Cem has links from Ana and Ben");
+    w.kill(h);
+    let took = until(&mut w, 20_000_000, |w| {
+        w.nodes[c].s.is_host()
+            && [a, b]
+                .iter()
+                .all(|&m| host_name(w, m).as_deref() == Some("Cem") && w.in_room(m))
+    })
+    .expect("Cem took over");
+    assert!(took < 10_000_000, "takeover after {took} us");
+    assert!(!w.nodes[a].s.is_host());
+    // The former main host is a co-host under Cem: if it comes back with a fresh invite it
+    // gets the status back.
+    let syncwatch_sync_core::Peer::Host(host) = w.nodes[c].s.peer() else {
+        panic!()
+    };
+    let hana = IdentityKey::from_secret([1; 32]).public();
+    assert_eq!(host.cohosts().first(), Some(&hana));
+    let back = join_by_invite(&mut w, c, "Hana", 1);
+    w.run_for(3_000_000);
+    assert!(w.in_room(back));
+    assert!(
+        w.members(back)
+            .iter()
+            .any(|i| i.display_name == "Hana" && i.cohost && !i.is_host),
+        "{:?}",
+        w.members(back)
+    );
+    assert!(w.nodes[back].s.term() >= 1);
+}
+
+#[test]
+fn a_cohost_acts_through_the_main_host_in_an_invite_room() {
+    let (mut w, h, ms) = invite_room(&["Ana", "Ben"]);
+    let (a, b) = (ms[0], ms[1]);
+    let seat = |w: &World, n: &str| {
+        w.members(h)
+            .into_iter()
+            .find(|i| i.display_name == n)
+            .unwrap()
+            .id
+    };
+    w.ui_action(
+        h,
+        UiAction::SetCoHost {
+            member: seat(&w, "Ana"),
+            on: true,
+        },
+    );
+    w.run_for(1_000_000);
+    w.ui_action(a, UiAction::Lock(true));
+    w.ui_action(a, UiAction::Kick(seat(&w, "Ben")));
+    w.ui_action(a, UiAction::Kick(MemberId::HOST));
+    w.run_for(2_000_000);
+    let syncwatch_sync_core::Peer::Host(host) = w.nodes[h].s.peer() else {
+        panic!()
+    };
+    assert!(host.is_locked());
+    assert!(!w.in_room(b), "Ben was removed by the co-host");
+    assert!(
+        w.nodes[h].s.is_host() && w.in_room(a),
+        "nobody removes the main host"
+    );
 }

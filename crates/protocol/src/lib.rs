@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 /// 4 (Milestone 9): "wait for everyone" moves with the host role (HostHandover, SuccessionState).
 /// 5 (Milestone 9): the member limit (2 to 16), the succession term in every envelope, standby
 /// links to the successors and co-hosts (ADR 0016).
-pub const PROTOCOL_VERSION: u16 = 6;
+pub const PROTOCOL_VERSION: u16 = 7;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Envelope {

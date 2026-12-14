@@ -43,6 +43,13 @@ pub struct MemberMachine {
     pub line: Vec<LineEntry>,
     /// The chat as this member has it (a successor continues the room with it).
     chat_history: std::collections::VecDeque<ChatMessage>,
+    /// Co-host: external files offered to the main host (blake3), until it asks for them.
+    staging: HashSet<[u8; 32]>,
+    /// .torrent metadata this participant opened for a source change that is not the room's
+    /// yet (a co-host sends it to the main host with the change).
+    pending_meta: Option<(Infohash, Vec<u8>)>,
+    /// Co-host: the room settings the main host shares with co-hosts.
+    cohost_view: Option<CoHostView>,
 }
 
 impl MemberMachine {
@@ -73,7 +80,16 @@ impl MemberMachine {
             max_members: 0,
             line: Vec::new(),
             chat_history: std::collections::VecDeque::new(),
+            staging: HashSet::new(),
+            pending_meta: None,
+            cohost_view: None,
         }
+    }
+
+    /// The main host made this member a co-host (ADR 0016).
+    pub fn is_cohost(&self) -> bool {
+        self.me
+            .is_some_and(|me| self.members.iter().any(|i| i.id == me && i.cohost))
     }
 
     fn remember_chat(&mut self, m: &ChatMessage) {
@@ -97,8 +113,17 @@ impl MemberMachine {
         let me = self.me?;
         let mut mine = self.members.iter().find(|i| i.id == me).cloned()?;
         mine.is_host = true;
+        mine.cohost = false;
         mine.permissions = Permissions::ALL;
         let rules = self.succession.clone().unwrap_or_default();
+        // The former main host comes first among the co-hosts: if it comes back (with a fresh
+        // invite) it is a co-host. ADR 0016.
+        let mut cohosts: Vec<Identity> = self.host_identity.into_iter().collect();
+        for i in &rules.cohosts {
+            if *i != self.identity && !cohosts.contains(i) {
+                cohosts.push(*i);
+            }
+        }
         let old_host = self.members.iter().find(|i| i.is_host).map(|i| i.id);
         let mut members = vec![mine];
         let mut identities = Vec::new();
@@ -112,6 +137,7 @@ impl MemberMachine {
                 id: s.id,
                 display_name: s.display_name.clone(),
                 is_host: false,
+                cohost: cohosts.contains(&s.identity),
                 permissions: s.permissions,
                 media: known.map(|i| i.media).unwrap_or(MediaStatus::NoMedia),
                 buffering: false,
@@ -159,6 +185,7 @@ impl MemberMachine {
             } else {
                 self.max_members
             },
+            cohosts,
         })
     }
 
@@ -235,11 +262,14 @@ impl MemberMachine {
                 torrent,
                 host_port,
             } => {
-                self.local.set_meta(TorrentMetaStore {
+                if !self.local.set_meta(TorrentMetaStore {
                     infohash,
-                    torrent,
+                    torrent: torrent.clone(),
                     host_port,
-                });
+                }) {
+                    // Not the room's torrent (yet): the .torrent file of a source change.
+                    self.pending_meta = Some((infohash, torrent));
+                }
             }
             Event::PeerJoined { .. } | Event::PeerLeft { .. } => {}
         }
@@ -301,7 +331,8 @@ impl MemberMachine {
                 reason: DenyReason::NoPermission,
             }))
         };
-        let p = self.perms;
+        let cohost = self.is_cohost();
+        let p = if cohost { Permissions::ALL } else { self.perms };
         let req = |r: Request, allowed: bool, out: &mut Out| {
             if allowed {
                 out.push(Effect::SendToHost(Message::Request(r)));
@@ -323,6 +354,32 @@ impl MemberMachine {
                 }
                 if let (true, MediaDescriptor::LocalFile(l)) = (own_file, &descriptor) {
                     self.local.set_own_pending(Some(l.identity));
+                }
+                // Co-host with a .torrent file: the metadata goes to the main host first, then
+                // (from the main host) to everyone (ADR 0016).
+                if let MediaDescriptor::Torrent(t) = &descriptor
+                    && cohost
+                    && let Some((ih, bytes)) = self
+                        .pending_meta
+                        .take()
+                        .filter(|(ih, b)| *ih == t.infohash && !b.is_empty())
+                {
+                    out.push(Effect::SendToHost(Message::HostAction(
+                        HostAction::StageTorrentMeta {
+                            infohash: ih,
+                            total: bytes.len() as u32,
+                        },
+                    )));
+                    for (i, chunk) in bytes
+                        .chunks(syncwatch_protocol::limits::CHUNK_BYTES)
+                        .enumerate()
+                    {
+                        out.push(Effect::SendToHost(Message::StageChunk {
+                            key: StageKey::TorrentMeta(ih),
+                            offset: (i * syncwatch_protocol::limits::CHUNK_BYTES) as u64,
+                            data: chunk.to_vec(),
+                        }));
+                    }
                 }
                 let request_id = self.next_request_id;
                 self.next_request_id += 1;
@@ -354,25 +411,8 @@ impl MemberMachine {
                 self.downloads
                     .cancel(id, &manifest, &mut self.local.tracks, out);
             }
-            // Host-only actions: members have no way to perform them.
-            UiAction::SelectAudio(_)
-            | UiAction::SelectSub(_)
-            | UiAction::SetSubDelay(_)
-            | UiAction::SetAudioDelay(_)
-            | UiAction::AddExternal { .. }
-            | UiAction::SetPermissions { .. }
-            | UiAction::SetDefaultPermissions(_)
-            | UiAction::ApplyPreset { .. }
-            | UiAction::Kick(_)
-            | UiAction::Ban(_)
-            | UiAction::Lock(_)
-            | UiAction::SetMaxMembers(_)
-            | UiAction::MakeHost(_)
-            | UiAction::CloseRoom
-            | UiAction::Moderate(_)
-            | UiAction::SetChatConfig(_)
-            | UiAction::SetWaitForEveryone(_)
-            | UiAction::ResumeWithoutWaiting => deny(out),
+            // Main-host only, also for co-hosts: promote or demote, hand over, close the room.
+            UiAction::MakeHost(_) | UiAction::SetCoHost { .. } | UiAction::CloseRoom => deny(out),
             UiAction::TakeOverAsSuccessor => {
                 if let Some(h) = self.succession_handover() {
                     out.ui(UiEvent::BecameHost);
@@ -387,6 +427,22 @@ impl MemberMachine {
                 self.pings_sent = 0;
                 self.next_ping_us = i64::MIN;
             }
+            // Host powers: a co-host asks the main host, which checks them again. Members have
+            // no way to perform them.
+            a => match (cohost, cohost_action(a)) {
+                (true, Some(HostAction::StageExternal { blake3, .. }))
+                    if self.staging.len() >= 8 && !self.staging.contains(&blake3) =>
+                {
+                    deny(out)
+                }
+                (true, Some(h)) => {
+                    if let HostAction::StageExternal { blake3, .. } = &h {
+                        self.staging.insert(*blake3);
+                    }
+                    out.push(Effect::SendToHost(Message::HostAction(h)));
+                }
+                _ => deny(out),
+            },
         }
     }
 
@@ -528,6 +584,16 @@ impl MemberMachine {
                 self.downloads
                     .withheld(external_id, &manifest, &mut self.local.tracks, out);
             }
+            Message::StageRequest { blake3, offset } => {
+                if self.is_cohost() && self.staging.contains(&blake3) {
+                    out.push(Effect::StartStageUpload { blake3, offset });
+                } else {
+                    out.push(Effect::ProtocolViolation {
+                        from: from.member,
+                        what: "stage request for a file this member did not offer",
+                    });
+                }
+            }
             Message::Hello { .. }
             | Message::Bye
             | Message::TimePing { .. }
@@ -542,11 +608,38 @@ impl MemberMachine {
             | Message::Standby { .. }
             | Message::Takeover { .. }
             | Message::TakeoverAnswer { .. }
-            | Message::Fenced { .. } => out.push(Effect::ProtocolViolation {
+            | Message::Fenced { .. }
+            | Message::HostAction(_)
+            | Message::StageChunk { .. } => out.push(Effect::ProtocolViolation {
                 from: from.member,
                 what: "member-only message from the host",
             }),
         }
+    }
+
+    /// Co-host: what its Host controls show (the main host's settings).
+    fn emit_cohost_settings(&self, out: &mut Out) {
+        if !self.is_cohost() {
+            return;
+        }
+        let Some(v) = self.cohost_view else {
+            return;
+        };
+        let t = &self.local.tracks.desired;
+        out.ui(UiEvent::HostSettings(HostSettings {
+            default_permissions: v.default_permissions,
+            preset: preset_of(v.default_permissions),
+            wait_for_everyone: v.wait_for_everyone,
+            sub_delay_ms: t.sub_delay_ms,
+            audio_delay_ms: t.audio_delay_ms,
+            locked: v.locked,
+            max_members: self.max_members,
+        }));
+    }
+
+    /// A staged file went into the room (or was refused): stop offering it.
+    pub fn staging_done(&mut self, blake3: &[u8; 32]) {
+        self.staging.remove(blake3);
     }
 
     fn on_welcome(&mut self, s: Snapshot, mono: i64, out: &mut Out) {
@@ -630,12 +723,16 @@ impl MemberMachine {
                     .on_manifest(&tracks.manifest, &mut self.local.tracks, out);
             }
             Command::Tracks(t) => {
+                // A file this co-host staged is in the room now.
+                self.staging
+                    .retain(|b| !t.manifest.iter().any(|e| e.blake3 == *b));
                 if t.track_epoch >= self.local.tracks.desired.track_epoch {
                     let manifest = t.manifest.clone();
                     self.local.tracks.set_desired(t, out);
                     self.downloads
                         .on_manifest(&manifest, &mut self.local.tracks, out);
                 }
+                self.emit_cohost_settings(out);
             }
             Command::Permissions {
                 member,
@@ -647,8 +744,13 @@ impl MemberMachine {
                 }
             }
             Command::Members(v) => {
+                let was = self.is_cohost();
                 self.members = v.clone();
                 out.ui(UiEvent::Members(v));
+                if was && !self.is_cohost() {
+                    // Demoted: the Host controls go away with the view.
+                    self.cohost_view = None;
+                }
             }
             Command::ChatModeration(m) => match m {
                 Moderation::Delete(id) => {
@@ -701,6 +803,11 @@ impl MemberMachine {
             Command::MemberLimit(n) => {
                 self.max_members = n;
                 out.ui(UiEvent::MemberLimit(n));
+                self.emit_cohost_settings(out);
+            }
+            Command::CoHostView(v) => {
+                self.cohost_view = Some(v);
+                self.emit_cohost_settings(out);
             }
             Command::RoomClosed => {
                 out.ui(UiEvent::RoomClosed);
@@ -718,6 +825,47 @@ fn rtt_moved(old: Option<u32>, new: Option<u32>) -> bool {
         (Some(a), Some(b)) => a.abs_diff(b) >= 10.max(a / 4),
         _ => false,
     }
+}
+
+/// The host-only UI actions a co-host may ask the main host for (ADR 0016).
+fn cohost_action(a: UiAction) -> Option<HostAction> {
+    Some(match a {
+        UiAction::SelectAudio(s) => HostAction::SelectAudio(s),
+        UiAction::SelectSub(s) => HostAction::SelectSub(s),
+        UiAction::SetSubDelay(ms) => HostAction::SetSubDelay(ms),
+        UiAction::SetAudioDelay(ms) => HostAction::SetAudioDelay(ms),
+        UiAction::AddExternal {
+            kind,
+            display_name,
+            format,
+            size,
+            blake3,
+        } => HostAction::StageExternal {
+            kind,
+            display_name,
+            format,
+            size,
+            blake3,
+        },
+        UiAction::SetPermissions {
+            member,
+            permissions,
+        } => HostAction::SetPermissions {
+            member,
+            permissions,
+        },
+        UiAction::SetDefaultPermissions(p) => HostAction::SetDefaultPermissions(p),
+        UiAction::ApplyPreset { preset, custom } => HostAction::ApplyPreset { preset, custom },
+        UiAction::Kick(m) => HostAction::Kick(m),
+        UiAction::Ban(m) => HostAction::Ban(m),
+        UiAction::Lock(l) => HostAction::Lock(l),
+        UiAction::SetMaxMembers(n) => HostAction::SetMaxMembers(n),
+        UiAction::Moderate(m) => HostAction::Moderate(m),
+        UiAction::SetChatConfig(c) => HostAction::SetChatConfig(c),
+        UiAction::SetWaitForEveryone(w) => HostAction::SetWaitForEveryone(w),
+        UiAction::ResumeWithoutWaiting => HostAction::ResumeWithoutWaiting,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

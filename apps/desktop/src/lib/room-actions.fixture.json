@@ -50,6 +50,13 @@
   },
   {
     "action": {
+      "type": "setCoHost",
+      "member": 2,
+      "on": true
+    }
+  },
+  {
+    "action": {
       "type": "muteChat",
       "member": 2,
       "muted": true

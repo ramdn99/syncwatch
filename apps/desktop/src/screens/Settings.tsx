@@ -28,12 +28,14 @@ export interface AppPrefs {
   successionGraceSecs: number;
   /** Closing the window while hosting asks first. */
   askBeforeCloseHosting: boolean;
+  /** Most co-hosts at once; 0 = no limit (ADR 0016). */
+  maxCohosts: number;
   /** Check GitHub for a newer release at start (Milestone 9). */
   checkUpdates: boolean;
   /** "Skip this version". */
   skipVersion: string;
 }
-export const PREFS_DEFAULTS: AppPrefs = { hwdec: true, subScalePct: 100, preset: 'everyone', gateTimeoutSecs: 15, noLimitDefault: false, inviteTtlMins: 10, seatKeepMins: 5, maxMembers: 12, successionGraceSecs: 8, askBeforeCloseHosting: true, checkUpdates: true, skipVersion: '' };
+export const PREFS_DEFAULTS: AppPrefs = { hwdec: true, subScalePct: 100, preset: 'everyone', gateTimeoutSecs: 15, noLimitDefault: false, inviteTtlMins: 10, seatKeepMins: 5, maxMembers: 12, successionGraceSecs: 8, askBeforeCloseHosting: true, maxCohosts: 0, checkUpdates: true, skipVersion: '' };
 export const prefs = {
   get: () => (inTauri() ? call<AppPrefs>('prefs_get') : Promise.resolve(PREFS_DEFAULTS)),
   set: (p: AppPrefs) => call<void>('prefs_set', { prefs: p }),
@@ -193,6 +195,16 @@ function RoomDefaultsSection({ p, save }: { p: AppPrefs; save: (p: AppPrefs) => 
         help={ROOM_TEXT.graceHelp}
         testId="setting-succession-grace"
         onSave={(v) => save({ ...p, successionGraceSecs: v })}
+      />
+      <NumberSetting
+        label={ROOM_TEXT.maxCohostsLabel}
+        unit="co-hosts"
+        value={p.maxCohosts}
+        def={0}
+        range={[0, 15]}
+        help={ROOM_TEXT.maxCohostsHelp}
+        testId="setting-max-cohosts"
+        onSave={(v) => save({ ...p, maxCohosts: v })}
       />
       <label className="flex items-start gap-3">
         <input

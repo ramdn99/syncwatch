@@ -266,6 +266,11 @@ pub struct Node {
     pub ext_complete: Vec<ExternalId>,
     /// Torrent metadata received from the host (infohash, bytes).
     pub meta_received: Vec<(Infohash, Vec<u8>)>,
+    /// Co-host staging (ADR 0016): co-host side = files it offers (by blake3), main-host side
+    /// = what arrived.
+    pub stage_files: HashMap<[u8; 32], Vec<u8>>,
+    /// Main host: .torrent metadata a co-host staged (what the app would verify and cache).
+    pub staged_meta: Vec<(MemberId, Infohash, Vec<u8>)>,
     next_tick: i64,
     pending_events: Vec<(i64, Event)>,
     /// Encoded room bytes this node sent (frames, before transport overhead) and how many.
@@ -360,6 +365,8 @@ impl World {
             ext_files: HashMap::new(),
             ext_complete: Vec::new(),
             meta_received: Vec::new(),
+            stage_files: HashMap::new(),
+            staged_meta: Vec::new(),
             next_tick: 0,
             pending_events: Vec::new(),
             tx_bytes: 0,
@@ -394,6 +401,32 @@ impl World {
             },
         );
         idx
+    }
+
+    /// A member joins with a given identity (a returning person on a new seat or the same).
+    pub fn add_member_with_identity(&mut self, cfg: NodeConfig, identity: Identity) -> usize {
+        let n = self.nodes.len() as u32;
+        let peer = P::member(identity, &cfg.name);
+        let idx = self.push_node(peer, MemberId(n), identity, cfg);
+        let name = self.nodes[idx].cfg.name.clone();
+        let h = self.host_idx();
+        self.deliver_event(
+            h,
+            Event::PeerJoined {
+                member: MemberId(n),
+                identity,
+                display_name: name,
+            },
+        );
+        idx
+    }
+
+    /// Changes the current host's settings (as the app does from its preferences).
+    pub fn set_host_config(&mut self, f: impl FnOnce(&mut crate::host::HostConfig)) {
+        let h = self.host_idx();
+        if let Peer::Host(host) = &mut self.nodes[h].peer {
+            host.configure(f);
+        }
     }
 
     pub fn disconnect(&mut self, idx: usize) {
@@ -604,6 +637,68 @@ impl World {
                 Effect::TorrentMetaReceived {
                     infohash, torrent, ..
                 } => self.nodes[idx].meta_received.push((infohash, torrent)),
+                // Co-host: the whole staged file goes to the main host at once (bulk lane).
+                Effect::StartStageUpload { blake3, offset } => {
+                    let h = self.host_idx();
+                    let src = self.nodes[idx]
+                        .stage_files
+                        .get(&blake3)
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut off = offset as usize;
+                    while off < src.len() {
+                        let end = (off + limits::CHUNK_BYTES).min(src.len());
+                        let msg = Message::StageChunk {
+                            key: StageKey::External(blake3),
+                            offset: off as u64,
+                            data: src[off..end].to_vec(),
+                        };
+                        self.send(idx, h, &msg);
+                        off = end;
+                    }
+                }
+                Effect::WriteStageChunk {
+                    blake3,
+                    offset,
+                    data,
+                    ..
+                } => {
+                    let f = self.nodes[idx].stage_files.entry(blake3).or_default();
+                    assert_eq!(f.len() as u64, offset, "stage chunks must arrive in order");
+                    f.extend_from_slice(&data);
+                }
+                // Main host: the app checks the blake3 and adds the file like its own.
+                Effect::StageComplete {
+                    kind,
+                    display_name,
+                    format,
+                    size,
+                    blake3,
+                    ..
+                } => {
+                    let ok = self.nodes[idx]
+                        .stage_files
+                        .get(&blake3)
+                        .is_some_and(|d| *::blake3::hash(d).as_bytes() == blake3);
+                    if ok {
+                        self.schedule(
+                            idx,
+                            0,
+                            Event::Ui(UiAction::AddExternal {
+                                kind,
+                                display_name,
+                                format,
+                                size,
+                                blake3,
+                            }),
+                        );
+                    }
+                }
+                Effect::StagedMeta {
+                    from,
+                    infohash,
+                    torrent,
+                } => self.nodes[idx].staged_meta.push((from, infohash, torrent)),
             }
         }
     }
@@ -678,7 +773,17 @@ impl World {
                 self.uploads[i].external_id,
                 self.uploads[i].offset,
             );
-            let Some(src) = self.nodes[h].ext_files.get(&id).cloned() else {
+            // The host's own files, or a co-host's file it staged (found by its blake3).
+            let staged = self.nodes[h]
+                .peer
+                .local()
+                .tracks
+                .desired
+                .manifest
+                .iter()
+                .find(|e| e.external_id == id)
+                .and_then(|e| self.nodes[h].stage_files.get(&e.blake3).cloned());
+            let Some(src) = self.nodes[h].ext_files.get(&id).cloned().or(staged) else {
                 self.uploads.remove(i);
                 continue;
             };

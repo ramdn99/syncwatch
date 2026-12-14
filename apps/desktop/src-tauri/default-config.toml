@@ -20,6 +20,7 @@ seat_keep_mins = 5          # how long a dropped member's seat is kept, 1 to 60
 max_members = 12            # room size including the host: 2, 4, 8, 12 or 16
 succession_grace_secs = 8   # silence before the next host takes over, 4 to 60
 ask_before_close_hosting = true  # closing the window while hosting asks first
+max_cohosts = 0             # most co-hosts in a room, 1 to 15; 0 = no limit
 
 # Updates
 check_updates = true        # check GitHub for a newer release when SyncWatch starts

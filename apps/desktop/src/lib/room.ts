@@ -21,7 +21,10 @@ export interface Perms {
 export interface RoomMember {
   id: number;
   name: string;
+  /** The main host. */
   isHost: boolean;
+  /** A co-host (ADR 0016): host powers except over the main host and other co-hosts. */
+  cohost?: boolean;
   isYou: boolean;
   connected: boolean;
   link: LinkState | null;
@@ -143,6 +146,8 @@ export interface RoomState {
   roomCode: string | null;
   phase: Phase | null;
   isHost: boolean;
+  /** This member is a co-host (Host controls; nothing over the main host or co-hosts). */
+  isCoHost: boolean;
   me: number | null;
   hasPassword: boolean;
   locked: boolean;
@@ -247,6 +252,7 @@ export const EMPTY_ROOM: RoomState = {
   roomCode: null,
   phase: null,
   isHost: false,
+  isCoHost: false,
   me: null,
   hasPassword: false,
   locked: false,
@@ -293,6 +299,7 @@ export type RoomAction =
   | { type: 'ban'; member: number }
   | { type: 'lock'; locked: boolean }
   | { type: 'makeHost'; member: number }
+  | { type: 'setCoHost'; member: number; on: boolean }
   | { type: 'muteChat'; member: number; muted: boolean }
   | { type: 'deleteChat'; id: number }
   | { type: 'clearChat' }
@@ -329,6 +336,7 @@ export const ROOM_ACTION_EXAMPLES: { [K in RoomAction['type']]: Extract<RoomActi
   ban: { type: 'ban', member: 2 },
   lock: { type: 'lock', locked: true },
   makeHost: { type: 'makeHost', member: 2 },
+  setCoHost: { type: 'setCoHost', member: 2, on: true },
   muteChat: { type: 'muteChat', member: 2, muted: true },
   deleteChat: { type: 'deleteChat', id: 41 },
   clearChat: { type: 'clearChat' },

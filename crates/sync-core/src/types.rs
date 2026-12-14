@@ -166,6 +166,11 @@ pub enum UiAction {
     /// The room's member limit (one of `limits::MEMBER_LIMITS`, never below the seats taken).
     SetMaxMembers(u8),
     MakeHost(MemberId),
+    /// Main host only: make a member a co-host, or remove the status (ADR 0016).
+    SetCoHost {
+        member: MemberId,
+        on: bool,
+    },
     CloseRoom,
     Moderate(Moderation),
     SetChatConfig(ChatConfig),
@@ -234,6 +239,17 @@ pub struct HostSettings {
     pub locked: bool,
     /// Members including the host this room admits (one of `limits::MEMBER_LIMITS`).
     pub max_members: u8,
+}
+
+/// The preset the default permissions match (Custom otherwise).
+pub fn preset_of(p: Permissions) -> Preset {
+    if p == Permissions::for_preset(Preset::EveryoneControls, p) {
+        Preset::EveryoneControls
+    } else if p == Permissions::for_preset(Preset::OnlyMe, p) {
+        Preset::OnlyMe
+    } else {
+        Preset::Custom
+    }
 }
 
 /// UI notifications.
@@ -372,6 +388,36 @@ pub enum Effect {
     CancelUpload {
         to: MemberId,
         external_id: ExternalId,
+    },
+    /// Co-host: stream the staged external file with this blake3 to the main host, from
+    /// `offset` (StageChunk messages, bulk lane).
+    StartStageUpload {
+        blake3: [u8; 32],
+        offset: u64,
+    },
+    /// Main host: persist an in-order chunk of a file a co-host is staging.
+    WriteStageChunk {
+        from: MemberId,
+        blake3: [u8; 32],
+        offset: u64,
+        data: Vec<u8>,
+    },
+    /// Main host: a co-host's file arrived complete. The app checks its blake3 and then adds
+    /// it to the room like its own file (`UiAction::AddExternal`).
+    StageComplete {
+        from: MemberId,
+        kind: ExternalKind,
+        display_name: String,
+        format: String,
+        size: u64,
+        blake3: [u8; 32],
+    },
+    /// Main host: a co-host's .torrent metadata arrived complete (the app verifies that it
+    /// hashes to `infohash` before using it).
+    StagedMeta {
+        from: MemberId,
+        infohash: Infohash,
+        torrent: Vec<u8>,
     },
     /// Logged (without secrets or chat content) and counted.
     ProtocolViolation {

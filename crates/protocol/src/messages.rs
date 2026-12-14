@@ -5,8 +5,8 @@ use crate::ProtocolError;
 use crate::ids::*;
 use crate::limits::*;
 use crate::media::{Infohash, MediaDescriptor};
-use crate::permissions::Permissions;
-use crate::tracks::TrackState;
+use crate::permissions::{Permissions, Preset};
+use crate::tracks::{ExternalEntry, ExternalKind, MAX_DELAY_MS, Selection, TrackState};
 use serde::{Deserialize, Serialize};
 
 /// Authoritative room playback state, anchored at a host time.
@@ -148,7 +148,11 @@ pub struct MemberStatus {
 pub struct MemberInfo {
     pub id: MemberId,
     pub display_name: String,
+    /// The main host.
     pub is_host: bool,
+    /// A co-host: host powers except over the main host and other co-hosts (protocol 7,
+    /// ADR 0016).
+    pub cohost: bool,
     pub permissions: Permissions,
     pub media: MediaStatus,
     pub buffering: bool,
@@ -315,6 +319,9 @@ pub struct HostHandover {
     pub wait_for_everyone: bool,
     /// The member limit (protocol 5).
     pub max_members: u8,
+    /// Co-host identities, most senior first; the former main host is added first
+    /// (protocol 7). A co-host that comes back with a fresh invite is a co-host again.
+    pub cohosts: Vec<Identity>,
 }
 
 /// The room switches to new media (or to none). Everyone stops the old source completely.
@@ -353,6 +360,9 @@ pub enum Command {
     /// Only the successors that keep standby links are listed, with the identity every member
     /// pins when it connects to them.
     Line(Vec<LineEntry>),
+    /// To co-hosts only: the room settings their Host controls show (protocol 7). Sent on
+    /// every change and when a member becomes a co-host.
+    CoHostView(CoHostView),
     /// To the designated successor only (the lowest connected member id): what it needs to
     /// keep the room's rules if the host crashes. Sent again whenever it changes. ADR 0007.
     Succession(Box<SuccessionState>),
@@ -372,6 +382,68 @@ pub struct SuccessionState {
     pub wait_for_everyone: bool,
     /// The member limit (protocol 5; 0 = unknown, the default applies).
     pub max_members: u8,
+    /// Co-host identities, most senior first (protocol 7).
+    pub cohosts: Vec<Identity>,
+}
+
+/// The room settings a co-host sees in its Host controls (the rest, the member limit and the
+/// track delays, every member already has).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoHostView {
+    pub default_permissions: Permissions,
+    pub wait_for_everyone: bool,
+    pub locked: bool,
+}
+
+/// What a co-host asks the main host to do (protocol 7, ADR 0016). The main host checks the
+/// sender's identity against its co-host list and the target of every action: nothing here
+/// may touch the main host or another co-host. Promoting, demoting, handing over the main
+/// role and closing the room are not in this list at all.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum HostAction {
+    SelectAudio(Selection),
+    SelectSub(Selection),
+    SetSubDelay(i32),
+    SetAudioDelay(i32),
+    SetPermissions {
+        member: MemberId,
+        permissions: Permissions,
+    },
+    SetDefaultPermissions(Permissions),
+    ApplyPreset {
+        preset: Preset,
+        custom: Permissions,
+    },
+    Kick(MemberId),
+    Ban(MemberId),
+    Lock(bool),
+    SetMaxMembers(u8),
+    Moderate(Moderation),
+    SetChatConfig(ChatConfig),
+    SetWaitForEveryone(bool),
+    ResumeWithoutWaiting,
+    /// An external file the co-host picked: the main host asks for it (StageRequest), checks
+    /// its blake3 and only then adds it to the room (the extra hop).
+    StageExternal {
+        kind: ExternalKind,
+        display_name: String,
+        format: String,
+        size: u64,
+        blake3: [u8; 32],
+    },
+    /// The co-host's .torrent metadata follows as StageChunks; the main host verifies it
+    /// and serves it to everyone. Sent right before the matching ChangeMedia request.
+    StageTorrentMeta {
+        infohash: Infohash,
+        total: u32,
+    },
+}
+
+/// What a stage chunk belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StageKey {
+    External([u8; 32]),
+    TorrentMeta(Infohash),
 }
 
 /// One successor in the line (see [`Command::Line`]).
@@ -538,6 +610,20 @@ pub enum Message {
         identity: Identity,
         proof: Vec<u8>,
     },
+    // --- co-hosts (protocol 7, ADR 0016) ---
+    /// Co-host -> main host.
+    HostAction(HostAction),
+    /// Main host -> co-host: send the staged external file from `offset`.
+    StageRequest {
+        blake3: [u8; 32],
+        offset: u64,
+    },
+    /// Co-host -> main host: a chunk of a staged external file or of .torrent metadata.
+    StageChunk {
+        key: StageKey,
+        offset: u64,
+        data: Vec<u8>,
+    },
 }
 
 /// Data-channel kind a message travels on.
@@ -583,10 +669,13 @@ pub enum MessageKind {
     Takeover,
     TakeoverAnswer,
     Fenced,
+    HostAction,
+    StageRequest,
+    StageChunk,
 }
 
 impl MessageKind {
-    pub const ALL: [MessageKind; 24] = [
+    pub const ALL: [MessageKind; 27] = [
         MessageKind::Hello,
         MessageKind::Welcome,
         MessageKind::Reject,
@@ -611,6 +700,9 @@ impl MessageKind {
         MessageKind::Takeover,
         MessageKind::TakeoverAnswer,
         MessageKind::Fenced,
+        MessageKind::HostAction,
+        MessageKind::StageRequest,
+        MessageKind::StageChunk,
     ];
 
     /// Whether this kind carries an opaque byte payload. Exhaustive on purpose: adding a message
@@ -620,7 +712,9 @@ impl MessageKind {
         match self {
             // External files (manifest only) and torrent METADATA (announced infohash only,
             // capped): never main media.
-            MessageKind::FileChunk | MessageKind::TorrentMeta => true,
+            // Co-host staging: an external file or .torrent metadata on its way to the main
+            // host, which checks it before anyone else gets it.
+            MessageKind::FileChunk | MessageKind::TorrentMeta | MessageKind::StageChunk => true,
             MessageKind::Hello
             | MessageKind::Welcome
             | MessageKind::Reject
@@ -642,7 +736,9 @@ impl MessageKind {
             | MessageKind::Standby
             | MessageKind::Takeover
             | MessageKind::TakeoverAnswer
-            | MessageKind::Fenced => false,
+            | MessageKind::Fenced
+            | MessageKind::HostAction
+            | MessageKind::StageRequest => false,
         }
     }
 }
@@ -695,6 +791,9 @@ impl Message {
             Message::Takeover { .. } => MessageKind::Takeover,
             Message::TakeoverAnswer { .. } => MessageKind::TakeoverAnswer,
             Message::Fenced { .. } => MessageKind::Fenced,
+            Message::HostAction(_) => MessageKind::HostAction,
+            Message::StageRequest { .. } => MessageKind::StageRequest,
+            Message::StageChunk { .. } => MessageKind::StageChunk,
         }
     }
 
@@ -709,7 +808,9 @@ impl Message {
 
     pub fn priority(&self) -> Priority {
         match self.kind() {
-            MessageKind::FileChunk | MessageKind::TorrentMeta => Priority::Bulk,
+            MessageKind::FileChunk | MessageKind::TorrentMeta | MessageKind::StageChunk => {
+                Priority::Bulk
+            }
             MessageKind::TimePing | MessageKind::TimePong | MessageKind::Heartbeat => {
                 Priority::Heartbeat
             }
@@ -770,6 +871,44 @@ impl Message {
                 }
                 check_str(host, MAX_NAME_BYTES, "fenced host name")
             }
+            Message::StageChunk { data, .. } => {
+                if data.len() > CHUNK_BYTES || data.is_empty() {
+                    Err(ProtocolError::Limit("stage chunk size"))
+                } else {
+                    Ok(())
+                }
+            }
+            Message::HostAction(a) => match a {
+                HostAction::SelectAudio(Selection::Track(r))
+                | HostAction::SelectSub(Selection::Track(r)) => r.validate(),
+                HostAction::SetSubDelay(ms) | HostAction::SetAudioDelay(ms)
+                    if ms.abs() > MAX_DELAY_MS =>
+                {
+                    Err(ProtocolError::Limit("delay"))
+                }
+                HostAction::StageExternal {
+                    kind,
+                    display_name,
+                    format,
+                    size,
+                    blake3,
+                } => ExternalEntry {
+                    external_id: ExternalId(0),
+                    kind: *kind,
+                    display_name: display_name.clone(),
+                    format: format.clone(),
+                    size: *size,
+                    blake3: *blake3,
+                    added_at_epoch: TrackEpoch(0),
+                }
+                .validate(),
+                HostAction::StageTorrentMeta { total, .. }
+                    if *total == 0 || *total as usize > MAX_TORRENT_META_BYTES =>
+                {
+                    Err(ProtocolError::Limit("staged metadata size"))
+                }
+                _ => Ok(()),
+            },
             Message::Takeover { proof, .. } => {
                 if proof.len() != 64 {
                     Err(ProtocolError::Limit("takeover proof"))

@@ -78,7 +78,7 @@ export function HostControls(p: HostControlsProps) {
           Choose a different file...
         </button>
       )}
-      {room.active && room.externals.length > 0 && <Externals room={room} isHost={isHost} onAction={p.onAction} />}
+      {room.active && room.externals.length > 0 && <Externals room={room} isHost={room.isHost} onAction={p.onAction} />}
       <TrackList kind="audio" tracks={p.tracks} isHost={isHost} mediaKey={p.mediaKey} onSelect={(s) => p.onSelectTrack('audio', s)} onAdd={() => p.onAddTrack('audio')} />
       <TrackList kind="sub" tracks={p.tracks} isHost={isHost} mediaKey={p.mediaKey} onSelect={(s) => p.onSelectTrack('sub', s)} onAdd={() => p.onAddTrack('sub')} />
       {isHost && (

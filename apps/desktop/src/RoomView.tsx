@@ -134,7 +134,17 @@ export function RoomView({ onLeave, onOpenSettings }: { onLeave: () => void; onO
   }, [rs.ended, onLeave]);
 
   const inRoom = rs.active || rs.ended != null;
-  const isHost = inRoom ? rs.isHost : viewAsHost;
+  // The main host, and anyone with host powers (the main host or a co-host, ADR 0016).
+  const isMain = inRoom ? rs.isHost : viewAsHost;
+  const isHost = isMain || (inRoom && rs.isCoHost);
+  const [cohostLimit, setCohostLimit] = useState<number | null>(null);
+  useEffect(() => {
+    if (!inTauri()) return;
+    void appPrefs
+      .get()
+      .then((p) => setCohostLimit(p.maxCohosts > 0 ? p.maxCohosts : null))
+      .catch(() => {});
+  }, []);
   const durationMs = rs.mediaDurationMs ?? (state.duration != null ? Math.round(state.duration * 1000) : null);
   // Chips: stamped by the host from the room timeline; seekable only for the current media and
   // for people allowed to seek.
@@ -158,7 +168,7 @@ export function RoomView({ onLeave, onOpenSettings }: { onLeave: () => void; onO
         : void run(player.seekBy(d)),
     selectTrack: (k: 'audio' | 'sub', sel: TrackSelection) => {
       if (!rs.active) return void run(player.selectTrack(k, sel));
-      if (!rs.isHost) return setError('Only the host changes audio and subtitle tracks.');
+      if (!rs.isHost && !rs.isCoHost) return setError('Only a host changes audio and subtitle tracks.');
       void room.selectTrack(k, sel.mode === 'id' ? sel.id : null).catch(reportError);
     },
   };
@@ -301,7 +311,7 @@ export function RoomView({ onLeave, onOpenSettings }: { onLeave: () => void; onO
     });
     if (typeof path !== 'string') return;
     if (!rs.active) return void run(player.addExternal(kind, path));
-    if (!rs.isHost) return setError('Only the host adds audio or subtitle files.');
+    if (!rs.isHost && !rs.isCoHost) return setError('Only a host adds audio or subtitle files.');
     await addExternal(kind, path, 'ask');
   };
   const addExternal = async (kind: 'audio' | 'sub', path: string, policy: 'ask' | 'all' | 'skipRelayed') => {
@@ -578,7 +588,7 @@ export function RoomView({ onLeave, onOpenSettings }: { onLeave: () => void; onO
           <span className="flex-1" data-testid="gate-text">
             {gateBannerText(rs.gate, rs.me, rs.isHost)}
           </span>
-          {rs.isHost && (
+          {(rs.isHost || rs.isCoHost) && (
             <button type="button" className="text-text underline" onClick={() => act({ type: 'resumeWithoutWaiting' })}>
               Resume without them
             </button>
@@ -608,7 +618,7 @@ export function RoomView({ onLeave, onOpenSettings }: { onLeave: () => void; onO
                 positionMs={positionMs}
                 onChipClick={(s) => ctl.seekTo(s)}
                 onSend={sendChat}
-                onDelete={rs.active && rs.isHost ? (id) => act({ type: 'deleteChat', id: Number(id) }) : undefined}
+                onDelete={rs.active && (rs.isHost || rs.isCoHost) ? (id) => act({ type: 'deleteChat', id: Number(id) }) : undefined}
                 disabledReason={chatDisabled}
               />
             </div>
@@ -658,19 +668,21 @@ export function RoomView({ onLeave, onOpenSettings }: { onLeave: () => void; onO
                 <MembersPanel
                   members={rs.members}
                   viewerIsHost={isHost}
+                  viewerIsMain={isMain}
+                  cohostLimit={cohostLimit}
                   onAction={act}
                   invites={rs.handshake === 'manual'}
                   onReinvite={(m) => void room.invite.create(m).catch((e) => setError(friendlyError(e).text))}
                 />
-                {!isHost && rs.nextHost && (
+                {!isMain && rs.nextHost && (
                   <p className="px-3 pb-2 text-xs text-muted" data-testid="next-host">
                     {ROOM_TEXT.nextHost(rs.nextHost)}
                   </p>
                 )}
-                {isHost && rs.handshake === 'manual' && (
+                {isMain && rs.handshake === 'manual' && (
                   <ReinviteList members={rs.members} onReinvite={(m) => void room.invite.create(m).catch((e) => setError(friendlyError(e).text))} />
                 )}
-                {isHost && rs.handshake === 'manual' && (
+                {isMain && rs.handshake === 'manual' && (
                   <div className="border-t border-border p-3">
                     <InvitesPanel rs={rs} />
                   </div>
@@ -795,7 +807,7 @@ export function roomEmptyState(rs: RoomState): { title: string; body: string; ac
   if (rs.missingFile) {
     return { title: 'No video yet', body: `Choose your copy of ${rs.missingFile.name} to watch along.`, action: null };
   }
-  const canPick = rs.isHost || rs.myPermissions.canChangeMedia;
+  const canPick = rs.isHost || rs.isCoHost || rs.myPermissions.canChangeMedia;
   return {
     title: 'No video yet',
     body: rs.isHost

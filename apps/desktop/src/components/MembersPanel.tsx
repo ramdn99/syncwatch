@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { LinkState, MediaText, Perms, RoomAction, RoomMember } from '../lib/room';
 import { memberColors } from '../theme/tokens';
 import { Icon, type IconName } from '../ui/icons';
+import { ROOM_TEXT } from '../strings/room';
 
 const CONN_TEXT: Record<LinkState, string> = {
   connecting: 'Connecting...',
@@ -55,14 +56,25 @@ export function MembersPanel({
   onAction,
   invites = false,
   onReinvite,
+  viewerIsMain,
+  cohostLimit = null,
 }: {
   members: RoomMember[];
+  /** The viewer has host powers (the main host or a co-host). */
   viewerIsHost: boolean;
   onAction: (a: RoomAction) => void;
-  /** The room uses manual invites: no "Make host"; a dropped member gets "Re-invite". */
+  /** The room uses manual invites: a dropped member gets "Re-invite". */
   invites?: boolean;
   onReinvite?: (member: number) => void;
+  /** The viewer is the main host (default: viewerIsHost). */
+  viewerIsMain?: boolean;
+  /** Most co-hosts at once (null = no limit). */
+  cohostLimit?: number | null;
 }) {
+  const isMain = viewerIsMain ?? viewerIsHost;
+  const cohosts = members.filter((m) => m.cohost).length;
+  const limitReached = cohostLimit != null && cohostLimit > 0 && cohosts >= cohostLimit;
+  const [confirm, setConfirm] = useState<{ id: number; kind: 'make' | 'remove' | 'main' } | null>(null);
   const [menuFor, setMenuFor] = useState<number | null>(null);
   const [permsFor, setPermsFor] = useState<number | null>(null);
   const [locallyMuted, setLocallyMuted] = useState<Set<number>>(new Set());
@@ -75,17 +87,29 @@ export function MembersPanel({
   return (
     <ul className="space-y-1 p-2" aria-label="Members">
       {members.map((m) => {
-        const items: { label: string; danger?: boolean; run: () => void }[] = viewerIsHost
+        // A host (main or co-host) as the target: co-hosts may not act on it (ADR 0016).
+        const targetIsHost = m.isHost || !!m.cohost;
+        const guard = !isMain && targetIsHost ? ROOM_TEXT.notOnHosts : undefined;
+        const ask = (kind: 'make' | 'remove' | 'main') => (setMenuFor(null), setConfirm({ id: m.id, kind }));
+        const items: { label: string; danger?: boolean; disabled?: string; run: () => void }[] = viewerIsHost
           ? [
-              { label: 'Permissions...', run: () => (setMenuFor(null), setPermsFor((v) => (v === m.id ? null : m.id))) },
-              { label: m.chatMuted ? 'Unmute in chat' : 'Mute in chat', run: () => act({ type: 'muteChat', member: m.id, muted: !m.chatMuted }) },
-              ...(invites
-                ? !m.connected && onReinvite
-                  ? [{ label: 'Re-invite...', run: () => (setMenuFor(null), onReinvite(m.id)) }]
-                  : []
-                : [{ label: 'Make host', run: () => act({ type: 'makeHost', member: m.id }) }]),
-              { label: 'Kick', danger: true, run: () => act({ type: 'kick', member: m.id }) },
-              { label: 'Ban for this session', danger: true, run: () => act({ type: 'ban', member: m.id }) },
+              {
+                label: 'Permissions...',
+                disabled: guard ?? (m.cohost ? ROOM_TEXT.hostsHaveAll : undefined),
+                run: () => (setMenuFor(null), setPermsFor((v) => (v === m.id ? null : m.id))),
+              },
+              { label: m.chatMuted ? 'Unmute in chat' : 'Mute in chat', disabled: guard, run: () => act({ type: 'muteChat', member: m.id, muted: !m.chatMuted }) },
+              ...(isMain && invites && !m.connected && onReinvite ? [{ label: 'Re-invite...', run: () => (setMenuFor(null), onReinvite(m.id)) }] : []),
+              m.cohost
+                ? { label: ROOM_TEXT.removeHost, disabled: isMain ? undefined : ROOM_TEXT.onlyMainPromotes, run: () => ask('remove') }
+                : {
+                    label: ROOM_TEXT.makeHost,
+                    disabled: !isMain ? ROOM_TEXT.onlyMainPromotes : m.isHost ? ROOM_TEXT.notOnHosts : limitReached ? ROOM_TEXT.cohostLimit(cohosts) : undefined,
+                    run: () => ask('make'),
+                  },
+              { label: ROOM_TEXT.handOverMain, disabled: isMain ? (m.connected ? undefined : 'They are not connected.') : ROOM_TEXT.onlyMainPromotes, run: () => ask('main') },
+              { label: 'Kick', danger: true, disabled: guard, run: () => act({ type: 'kick', member: m.id }) },
+              { label: 'Ban for this session', danger: true, disabled: guard, run: () => act({ type: 'ban', member: m.id }) },
             ]
           : [
               {
@@ -110,10 +134,15 @@ export function MembersPanel({
                 {m.name}
                 {m.isYou && <span className="text-muted"> (you)</span>}
               </span>
-              {m.isHost && (
-                <span className="inline-flex items-center gap-0.5 rounded bg-accent px-1 text-[10px] font-bold text-on-accent">
+              {(m.isHost || m.cohost) && (
+                <span className="inline-flex items-center gap-0.5 rounded bg-accent px-1 text-[10px] font-bold uppercase text-on-accent" data-testid="host-badge">
                   <Icon name="host" size="xs" />
-                  HOST
+                  {ROOM_TEXT.hostBadge}
+                </span>
+              )}
+              {m.isHost && (
+                <span className="text-[10px] text-muted" data-testid="main-host-badge">
+                  {ROOM_TEXT.mainHostBadge}
                 </span>
               )}
               {locallyMuted.has(m.id) && (
@@ -126,7 +155,7 @@ export function MembersPanel({
                   <Icon name="chatMuted" label="Muted in chat" />
                 </span>
               )}
-              {!m.isYou && (viewerIsHost ? !m.isHost : true) && (
+              {!m.isYou && (
                 <button
                   type="button"
                   className="ml-auto rounded px-1.5 text-muted hover:bg-surface hover:text-text"
@@ -173,12 +202,40 @@ export function MembersPanel({
                     key={it.label}
                     type="button"
                     role="menuitem"
-                    className={`block w-full px-3 py-1.5 text-left hover:bg-surface ${it.danger ? 'text-danger' : ''}`}
+                    disabled={it.disabled != null}
+                    aria-disabled={it.disabled != null}
+                    title={it.disabled}
+                    className={`block w-full px-3 py-1.5 text-left hover:bg-surface disabled:cursor-not-allowed disabled:opacity-50 ${it.danger ? 'text-danger' : ''}`}
                     onClick={it.run}
                   >
                     {it.label}
                   </button>
                 ))}
+              </div>
+            )}
+            {confirm?.id === m.id && (
+              <div role="alertdialog" aria-labelledby={`confirm-${m.id}`} className="mt-2 rounded-md border border-border bg-surface p-2 text-xs" data-testid="host-confirm">
+                <p id={`confirm-${m.id}`} className="font-medium text-text">
+                  {confirm.kind === 'make' ? ROOM_TEXT.confirmMakeHost(m.name) : confirm.kind === 'remove' ? ROOM_TEXT.confirmRemoveHost(m.name) : ROOM_TEXT.confirmHandOver(m.name)}
+                </p>
+                <p className="mt-1 text-muted">
+                  {confirm.kind === 'make' ? ROOM_TEXT.confirmMakeHostText : confirm.kind === 'remove' ? ROOM_TEXT.confirmRemoveHostText : ROOM_TEXT.confirmHandOverText}
+                </p>
+                <div className="mt-2 flex gap-2">
+                  <button
+                    type="button"
+                    className="rounded bg-accent px-2 py-0.5 font-semibold text-on-accent"
+                    onClick={() => {
+                      setConfirm(null);
+                      onAction(confirm.kind === 'main' ? { type: 'makeHost', member: m.id } : { type: 'setCoHost', member: m.id, on: confirm.kind === 'make' });
+                    }}
+                  >
+                    {ROOM_TEXT.confirm}
+                  </button>
+                  <button type="button" className="rounded px-2 py-0.5 text-muted hover:text-text" onClick={() => setConfirm(null)}>
+                    {ROOM_TEXT.cancel}
+                  </button>
+                </div>
               </div>
             )}
             {viewerIsHost && permsFor === m.id && (

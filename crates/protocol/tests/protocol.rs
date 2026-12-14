@@ -101,9 +101,14 @@ fn no_media_over_datachannel_enumeration() {
         .collect();
     // External files (manifest entries only) and torrent METADATA (the room's announced
     // infohash only, capped); main media can never travel over the data channel.
+    // Co-host staging (protocol 7) carries the same two kinds of bytes to the main host.
     assert_eq!(
         bulk,
-        vec![&MessageKind::FileChunk, &MessageKind::TorrentMeta]
+        vec![
+            &MessageKind::FileChunk,
+            &MessageKind::TorrentMeta,
+            &MessageKind::StageChunk
+        ]
     );
     assert_eq!(limits::CHUNK_BYTES, 16 * 1024);
 
@@ -125,7 +130,10 @@ fn no_media_over_datachannel_enumeration() {
 
     // Every kind maps to a channel and priority; only those two are Bulk priority.
     for k in MessageKind::ALL {
-        let bulk_priority = matches!(k, MessageKind::FileChunk | MessageKind::TorrentMeta);
+        let bulk_priority = matches!(
+            k,
+            MessageKind::FileChunk | MessageKind::TorrentMeta | MessageKind::StageChunk
+        );
         assert_eq!(k.carries_bulk_bytes(), bulk_priority);
     }
 }

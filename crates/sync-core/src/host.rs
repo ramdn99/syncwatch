@@ -27,7 +27,31 @@ pub struct HostConfig {
     /// How long a dropped member's seat is kept (20 s with a signaling server; minutes with
     /// manual invites, where coming back needs a re-invite from the host, ADR 0014).
     pub seat_keep_us: i64,
+    /// Most co-hosts at once; `None` = no limit beyond the member limit.
+    pub max_cohosts: Option<u8>,
 }
+
+/// A co-host's external file on its way to the main host (the extra hop, ADR 0016).
+#[derive(Debug, Clone)]
+struct Stage {
+    kind: ExternalKind,
+    display_name: String,
+    format: String,
+    size: u64,
+    blake3: [u8; 32],
+    received: u64,
+}
+
+/// A co-host's .torrent metadata on its way to the main host.
+#[derive(Debug, Clone)]
+struct MetaStage {
+    infohash: Infohash,
+    total: u32,
+    data: Vec<u8>,
+}
+
+/// A co-host's torrent source change waits for its metadata (at most `PARK_US`).
+const PARK_US: i64 = 15_000_000;
 
 impl HostConfig {
     pub fn new(identity: Identity, display_name: &str) -> Self {
@@ -39,6 +63,7 @@ impl HostConfig {
             max_external_sub: Some(DEFAULT_MAX_EXTERNAL_SUB),
             max_external_audio: Some(DEFAULT_MAX_EXTERNAL_AUDIO),
             seat_keep_us: SEAT_RETENTION_US,
+            max_cohosts: None,
         }
     }
 }
@@ -84,6 +109,15 @@ pub struct HostMachine {
     settings_shown: Option<HostSettings>,
     /// Members including the host this room admits (a `MEMBER_LIMITS` choice).
     max_members: u8,
+    /// Co-host identities, most senior first (by identity: a co-host that comes back with a
+    /// fresh invite, so with a new seat, is a co-host again).
+    cohosts: Vec<Identity>,
+    stages: BTreeMap<MemberId, Stage>,
+    meta_stages: BTreeMap<MemberId, MetaStage>,
+    /// A co-host's torrent source change waiting for its metadata: (who, request, until).
+    parked: Option<(MemberId, Request, i64)>,
+    /// The settings view last sent to each connected co-host.
+    views_sent: BTreeMap<MemberId, CoHostView>,
 }
 
 impl HostMachine {
@@ -122,6 +156,11 @@ impl HostMachine {
             line_to: BTreeSet::new(),
             closed: false,
             settings_shown: None,
+            cohosts: Vec::new(),
+            stages: BTreeMap::new(),
+            meta_stages: BTreeMap::new(),
+            parked: None,
+            views_sent: BTreeMap::new(),
         }
     }
 
@@ -190,7 +229,18 @@ impl HostMachine {
             line_to: BTreeSet::new(),
             closed: false,
             settings_shown: None,
+            cohosts: Vec::new(),
+            stages: BTreeMap::new(),
+            meta_stages: BTreeMap::new(),
+            parked: None,
+            views_sent: BTreeMap::new(),
         };
+        let mine = host.cfg.identity;
+        for i in h.cohosts {
+            if i != mine && !host.cohosts.contains(&i) {
+                host.cohosts.push(i);
+            }
+        }
         host.local.room = h.playback;
         host
     }
@@ -306,8 +356,20 @@ impl HostMachine {
         &self.bans
     }
 
+    /// A member whose identity is on the co-host list (main host: false).
+    pub fn is_cohost(&self, m: MemberId) -> bool {
+        self.members
+            .get(&m)
+            .is_some_and(|e| self.cohosts.contains(&e.identity))
+    }
+
+    /// Co-host identities, most senior first.
+    pub fn cohosts(&self) -> &[Identity] {
+        &self.cohosts
+    }
+
     pub fn permissions_of(&self, m: MemberId) -> Option<Permissions> {
-        if m == self.me {
+        if m == self.me || self.is_cohost(m) {
             return Some(Permissions::ALL);
         }
         self.members.get(&m).map(|e| e.perms)
@@ -337,6 +399,8 @@ impl HostMachine {
                     e.connected = false;
                     e.left_at = Some(now);
                 }
+                self.stages.remove(&member);
+                self.meta_stages.remove(&member);
                 self.try_resume(now, &mut out);
             }
             Event::Player(obs) => {
@@ -366,7 +430,30 @@ impl HostMachine {
         self.broadcast_members_if_changed(&mut out);
         self.update_successor(&mut out);
         self.emit_settings(&mut out);
+        self.update_cohost_views(&mut out);
         out.into_vec()
+    }
+
+    /// Co-hosts see the room settings in their Host controls (sent on change, ADR 0016).
+    fn update_cohost_views(&mut self, out: &mut Out) {
+        let v = CoHostView {
+            default_permissions: self.default_perms,
+            wait_for_everyone: self.gate.wait_for_everyone,
+            locked: self.locked,
+        };
+        let now: Vec<MemberId> = self
+            .members
+            .iter()
+            .filter(|(_, e)| e.connected && self.cohosts.contains(&e.identity))
+            .map(|(id, _)| *id)
+            .collect();
+        self.views_sent.retain(|id, _| now.contains(id));
+        for m in now {
+            if self.views_sent.get(&m) != Some(&v) {
+                self.views_sent.insert(m, v);
+                out.push(Effect::SendTo(m, Message::Command(Command::CoHostView(v))));
+            }
+        }
     }
 
     /// The designated successor: the first in the line of succession.
@@ -378,15 +465,28 @@ impl HostMachine {
     /// over. Longest present first (member ids grow with each new person, and a member that
     /// reconnects keeps its seat and so its place).
     pub fn succession_line(&self) -> Vec<LineEntry> {
-        self.members
+        let entry = |(id, e): (&MemberId, &MemberEntry)| LineEntry {
+            id: *id,
+            identity: e.identity,
+            display_name: e.name.clone(),
+        };
+        let present = || {
+            self.members
+                .iter()
+                .filter(|(id, e)| e.connected && **id != self.me)
+        };
+        // Co-hosts first, by seniority (ADR 0016), then everyone else, longest present first.
+        let mut line: Vec<LineEntry> = self
+            .cohosts
             .iter()
-            .filter(|(id, e)| e.connected && **id != self.me)
-            .map(|(id, e)| LineEntry {
-                id: *id,
-                identity: e.identity,
-                display_name: e.name.clone(),
-            })
-            .collect()
+            .filter_map(|c| present().find(|(_, e)| e.identity == *c).map(entry))
+            .collect();
+        line.extend(
+            present()
+                .filter(|(_, e)| !self.cohosts.contains(&e.identity))
+                .map(entry),
+        );
+        line
     }
 
     /// The successors that keep standby links: the first two while the room has at most
@@ -442,21 +542,13 @@ impl HostMachine {
             locked: self.locked,
             wait_for_everyone: self.gate.wait_for_everyone,
             max_members: self.max_members,
+            cohosts: self.cohosts.clone(),
         }
     }
 
     /// What the Host controls show, from this host's state.
     pub fn host_settings(&self) -> HostSettings {
-        let preset = if self.default_perms
-            == Permissions::for_preset(Preset::EveryoneControls, self.default_perms)
-        {
-            Preset::EveryoneControls
-        } else if self.default_perms == Permissions::for_preset(Preset::OnlyMe, self.default_perms)
-        {
-            Preset::OnlyMe
-        } else {
-            Preset::Custom
-        };
+        let preset = preset_of(self.default_perms);
         HostSettings {
             default_permissions: self.default_perms,
             preset,
@@ -588,6 +680,7 @@ impl HostMachine {
             id: self.me,
             display_name: self.cfg.display_name.clone(),
             is_host: true,
+            cohost: false,
             permissions: Permissions::ALL,
             media: host_status.media,
             buffering: host_status.buffering,
@@ -606,6 +699,7 @@ impl HostMachine {
                     id: *id,
                     display_name: e.name.clone(),
                     is_host: false,
+                    cohost: self.cohosts.contains(&e.identity),
                     permissions: e.perms,
                     media: e.status.map(|s| s.media).unwrap_or(MediaStatus::NoMedia),
                     buffering: e.status.is_some_and(|s| s.buffering),
@@ -757,6 +851,17 @@ impl HostMachine {
         if self.gate.pending.is_some() {
             self.try_resume(now, out);
         }
+        // A parked co-host torrent change whose metadata never came: go ahead without it (the
+        // engine then fetches the file list from the swarm, as for any other member).
+        if self
+            .parked
+            .as_ref()
+            .is_some_and(|(_, _, until)| now >= *until)
+            && let Some((who, r, _)) = self.parked.take()
+        {
+            self.meta_stages.remove(&who);
+            self.on_request(who, r, now, out);
+        }
         if self
             .last_heartbeat_us
             .is_none_or(|t| now - t >= HEARTBEAT_US)
@@ -871,7 +976,33 @@ impl HostMachine {
                     t2_host_us: now,
                 },
             )),
-            Message::Request(r) => self.on_request(m, r, now, out),
+            Message::Request(r) => {
+                // A co-host's torrent change waits for the .torrent metadata it is staging.
+                if let Request::ChangeMedia {
+                    descriptor: MediaDescriptor::Torrent(t),
+                    ..
+                } = &r
+                    && self
+                        .meta_stages
+                        .get(&m)
+                        .is_some_and(|s| s.infohash == t.infohash)
+                {
+                    if let Some((who, old, _)) = self.parked.take() {
+                        self.on_request(who, old, now, out);
+                    }
+                    self.parked = Some((m, r, now + PARK_US));
+                    return;
+                }
+                self.on_request(m, r, now, out)
+            }
+            Message::HostAction(a) => self.on_host_action(clock, m, a, out),
+            Message::StageChunk { key, offset, data } => {
+                self.on_stage_chunk(m, key, offset, data, now, out)
+            }
+            Message::StageRequest { .. } => out.push(Effect::ProtocolViolation {
+                from: m,
+                what: "host-only stage message from a member",
+            }),
             Message::Status(s) => {
                 let prev = self.members.get(&m).and_then(|e| e.status);
                 if let Some(e) = self.members.get_mut(&m) {
@@ -1338,6 +1469,10 @@ impl HostMachine {
             UiAction::Kick(m) | UiAction::Ban(m) => {
                 let banned = matches!(a, UiAction::Ban(_));
                 if let Some(e) = self.members.remove(&m) {
+                    // A removed co-host loses the status (a new invite admits a member).
+                    self.cohosts.retain(|i| *i != e.identity);
+                    self.stages.remove(&m);
+                    self.meta_stages.remove(&m);
                     if banned && !self.bans.contains(&e.identity) {
                         self.bans.push(e.identity);
                     }
@@ -1352,6 +1487,7 @@ impl HostMachine {
             UiAction::Lock(l) => self.locked = l,
             UiAction::SetMaxMembers(n) => self.set_max_members(n, out),
             UiAction::MakeHost(m) => self.make_host(m, out),
+            UiAction::SetCoHost { member, on } => self.set_cohost(member, on, out),
             UiAction::CloseRoom => {
                 self.broadcast_cmd(Command::RoomClosed, out);
                 out.ui(UiEvent::RoomClosed);
@@ -1428,14 +1564,252 @@ impl HostMachine {
         }
     }
 
+    /// Main host: promote a member to co-host or demote one (ADR 0016).
+    fn set_cohost(&mut self, m: MemberId, on: bool, out: &mut Out) {
+        let Some(identity) = self.members.get(&m).map(|e| e.identity) else {
+            return;
+        };
+        let has = self.cohosts.contains(&identity);
+        if on && !has {
+            if self
+                .cfg
+                .max_cohosts
+                .is_some_and(|n| self.cohosts.len() >= usize::from(n.max(1)))
+            {
+                return out.ui(UiEvent::Notice(Notice::RequestDenied {
+                    reason: DenyReason::Invalid,
+                }));
+            }
+            self.cohosts.push(identity);
+        } else if !on && has {
+            self.cohosts.retain(|i| *i != identity);
+            self.stages.remove(&m);
+            self.meta_stages.remove(&m);
+        } else {
+            return;
+        }
+        // The member's own view of its permissions: everything as a co-host, its own again
+        // after a demotion.
+        let permissions = if on {
+            Permissions::ALL
+        } else {
+            self.members.get(&m).map(|e| e.perms).unwrap_or_default()
+        };
+        out.push(Effect::SendTo(
+            m,
+            Message::Command(Command::Permissions {
+                member: m,
+                permissions,
+            }),
+        ));
+    }
+
+    /// Co-host -> main host: validated by identity (the sender must be on the co-host list)
+    /// and by target (never the main host or another co-host). Anything else is a forged
+    /// request and logged as a protocol violation.
+    fn on_host_action(&mut self, clock: Clock, m: MemberId, a: HostAction, out: &mut Out) {
+        if !self.is_cohost(m) {
+            return out.push(Effect::ProtocolViolation {
+                from: m,
+                what: "host action from a member who is not a co-host",
+            });
+        }
+        let protected = |s: &Self, t: MemberId| t == s.me || s.is_cohost(t);
+        let target = match &a {
+            HostAction::Kick(t) | HostAction::Ban(t) => Some(*t),
+            HostAction::SetPermissions { member, .. } => Some(*member),
+            HostAction::Moderate(Moderation::Mute(t) | Moderation::Unmute(t)) => Some(*t),
+            _ => None,
+        };
+        if target.is_some_and(|t| protected(self, t)) {
+            return out.push(Effect::ProtocolViolation {
+                from: m,
+                what: "co-host action against the main host or a co-host",
+            });
+        }
+        let ui = match a {
+            HostAction::SelectAudio(s) => UiAction::SelectAudio(s),
+            HostAction::SelectSub(s) => UiAction::SelectSub(s),
+            HostAction::SetSubDelay(ms) => UiAction::SetSubDelay(ms),
+            HostAction::SetAudioDelay(ms) => UiAction::SetAudioDelay(ms),
+            HostAction::SetPermissions {
+                member,
+                permissions,
+            } => UiAction::SetPermissions {
+                member,
+                permissions,
+            },
+            HostAction::SetDefaultPermissions(p) => UiAction::SetDefaultPermissions(p),
+            HostAction::ApplyPreset { preset, custom } => UiAction::ApplyPreset { preset, custom },
+            HostAction::Kick(t) => UiAction::Kick(t),
+            HostAction::Ban(t) => UiAction::Ban(t),
+            HostAction::Lock(l) => UiAction::Lock(l),
+            HostAction::SetMaxMembers(n) => {
+                if !MEMBER_LIMITS.contains(&n) || (n as usize) < self.seat_count() {
+                    return self.notify(
+                        m,
+                        Notice::RequestDenied {
+                            reason: DenyReason::Invalid,
+                        },
+                        out,
+                    );
+                }
+                UiAction::SetMaxMembers(n)
+            }
+            HostAction::Moderate(x) => UiAction::Moderate(x),
+            HostAction::SetChatConfig(c) => UiAction::SetChatConfig(c),
+            HostAction::SetWaitForEveryone(w) => UiAction::SetWaitForEveryone(w),
+            HostAction::ResumeWithoutWaiting => UiAction::ResumeWithoutWaiting,
+            HostAction::StageExternal {
+                kind,
+                display_name,
+                format,
+                size,
+                blake3,
+            } => {
+                // A co-host's file never goes past the standard ceilings, even where the main
+                // host chose "No limit" for its own files.
+                let limit = match kind {
+                    ExternalKind::Subtitle => self
+                        .cfg
+                        .max_external_sub
+                        .unwrap_or(DEFAULT_MAX_EXTERNAL_SUB),
+                    ExternalKind::Audio => self
+                        .cfg
+                        .max_external_audio
+                        .unwrap_or(DEFAULT_MAX_EXTERNAL_AUDIO),
+                };
+                if size > limit
+                    || size == 0
+                    || self.tracks.manifest.len() >= MAX_MANIFEST_ENTRIES
+                    || self.tracks.manifest.iter().any(|e| e.blake3 == blake3)
+                {
+                    return self.notify(
+                        m,
+                        Notice::RequestDenied {
+                            reason: DenyReason::Invalid,
+                        },
+                        out,
+                    );
+                }
+                self.stages.insert(
+                    m,
+                    Stage {
+                        kind,
+                        display_name,
+                        format,
+                        size,
+                        blake3,
+                        received: 0,
+                    },
+                );
+                return out.push(Effect::SendTo(
+                    m,
+                    Message::StageRequest { blake3, offset: 0 },
+                ));
+            }
+            HostAction::StageTorrentMeta { infohash, total } => {
+                self.meta_stages.insert(
+                    m,
+                    MetaStage {
+                        infohash,
+                        total,
+                        data: Vec::new(),
+                    },
+                );
+                return;
+            }
+        };
+        self.on_ui(clock, ui, out);
+    }
+
+    /// Co-host -> main host: the next in-order chunk of a staged file or of .torrent metadata.
+    fn on_stage_chunk(
+        &mut self,
+        m: MemberId,
+        key: StageKey,
+        offset: u64,
+        data: Vec<u8>,
+        now: i64,
+        out: &mut Out,
+    ) {
+        let violation = |out: &mut Out, what| out.push(Effect::ProtocolViolation { from: m, what });
+        if !self.is_cohost(m) {
+            return violation(out, "stage chunk from a member who is not a co-host");
+        }
+        match key {
+            StageKey::External(blake3) => {
+                let Some(s) = self.stages.get_mut(&m).filter(|s| s.blake3 == blake3) else {
+                    return violation(out, "stage chunk for a file nobody asked for");
+                };
+                let end = offset.checked_add(data.len() as u64);
+                if offset != s.received || end.is_none_or(|e| e > s.size) {
+                    self.stages.remove(&m);
+                    return violation(out, "stage chunk out of order or out of bounds");
+                }
+                s.received += data.len() as u64;
+                let done = s.received == s.size;
+                out.push(Effect::WriteStageChunk {
+                    from: m,
+                    blake3,
+                    offset,
+                    data,
+                });
+                if done && let Some(s) = self.stages.remove(&m) {
+                    out.push(Effect::StageComplete {
+                        from: m,
+                        kind: s.kind,
+                        display_name: s.display_name,
+                        format: s.format,
+                        size: s.size,
+                        blake3: s.blake3,
+                    });
+                }
+            }
+            StageKey::TorrentMeta(infohash) => {
+                let Some(s) = self
+                    .meta_stages
+                    .get_mut(&m)
+                    .filter(|s| s.infohash == infohash)
+                else {
+                    return violation(out, "metadata chunk nobody asked for");
+                };
+                let end = (offset as usize).checked_add(data.len());
+                if offset as usize != s.data.len() || end.is_none_or(|e| e > s.total as usize) {
+                    self.meta_stages.remove(&m);
+                    return violation(out, "metadata chunk out of order or out of bounds");
+                }
+                s.data.extend_from_slice(&data);
+                if s.data.len() == s.total as usize
+                    && let Some(s) = self.meta_stages.remove(&m)
+                {
+                    out.push(Effect::StagedMeta {
+                        from: m,
+                        infohash,
+                        torrent: s.data,
+                    });
+                    // The source change that waited for it goes ahead now.
+                    if self.parked.as_ref().is_some_and(|(who, _, _)| *who == m)
+                        && let Some((who, r, _)) = self.parked.take()
+                    {
+                        self.on_request(who, r, now, out);
+                    }
+                }
+            }
+        }
+    }
+
     fn make_host(&mut self, m: MemberId, out: &mut Out) {
         let Some(target) = self.members.get(&m).filter(|e| e.connected) else {
             return;
         };
         let mut members = self.member_infos();
-        // The former host becomes an ordinary member with the default permissions.
+        // The former host stays as a co-host (ADR 0016); the new host leaves the co-host list.
+        let mut cohosts = vec![self.cfg.identity];
+        cohosts.extend(self.cohosts.iter().filter(|i| **i != target.identity));
         for info in &mut members {
             info.is_host = info.id == m;
+            info.cohost = info.id == self.me || (info.cohost && info.id != m);
             if info.id == self.me {
                 info.permissions = self.default_perms;
             }
@@ -1467,6 +1841,7 @@ impl HostMachine {
             next_external_id: self.next_external_id,
             wait_for_everyone: self.gate.wait_for_everyone,
             max_members: self.max_members,
+            cohosts,
         };
         self.broadcast_cmd(Command::HostTransfer(Box::new(h.clone())), out);
         out.ui(UiEvent::HostChanged { new_host: m });

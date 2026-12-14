@@ -47,6 +47,12 @@ pub struct Upload {
     pub offset: u64,
 }
 
+/// Co-host: a staged file on its way to the main host (ADR 0016).
+pub struct StageUpload {
+    pub blake3: [u8; 32],
+    pub offset: u64,
+}
+
 #[derive(Default)]
 pub struct MediaCtx {
     pub room_dir: PathBuf,
@@ -60,6 +66,10 @@ pub struct MediaCtx {
     /// mpv file name -> manifest id, for the external tracks we added.
     added: HashMap<String, ExternalId>,
     pub uploads: Vec<Upload>,
+    /// Co-host: staged files the main host asked for.
+    pub stage_uploads: Vec<StageUpload>,
+    /// Main host: co-host files arriving (by blake3).
+    stage_in: HashMap<[u8; 32], (File, PathBuf)>,
     /// The torrent loopback URL (contains a secret token: never logged).
     pub torrent_url: Option<String>,
 }
@@ -76,6 +86,8 @@ impl MediaCtx {
     pub fn clear(&mut self) {
         self.writers.clear();
         self.uploads.clear();
+        self.stage_uploads.clear();
+        self.stage_in.clear();
         self.host_files.clear();
         self.member_files.clear();
         self.pending_host.clear();
@@ -145,6 +157,11 @@ impl MediaCtx {
         if self.member_files.contains_key(&e.external_id) {
             return true;
         }
+        // A co-host's own staged file: it is the room's file now, nothing to download.
+        if let Some((_, p)) = self.pending_host.iter().find(|(h, _)| *h == e.blake3) {
+            self.member_files.insert(e.external_id, p.clone());
+            return true;
+        }
         let Ok(bytes) = std::fs::read(&path) else {
             return false;
         };
@@ -210,6 +227,92 @@ impl MediaCtx {
         } else {
             tracing::warn!(id = id.0, "upload requested for an unknown external file");
         }
+    }
+
+    /// Co-host: the main host asked for a staged file (from `offset`).
+    pub fn start_stage(&mut self, blake3: [u8; 32], offset: u64) {
+        self.stage_uploads.retain(|u| u.blake3 != blake3);
+        if self.pending_host.iter().any(|(h, _)| *h == blake3) {
+            self.stage_uploads.push(StageUpload { blake3, offset });
+        } else {
+            tracing::warn!("stage requested for a file this co-host did not offer");
+        }
+    }
+
+    /// Co-host: the next chunk of a staged file (None when finished or unreadable).
+    pub fn next_stage_chunk(&mut self, i: usize) -> Option<Message> {
+        let u = self.stage_uploads.get(i)?;
+        let path = self
+            .pending_host
+            .iter()
+            .find(|(h, _)| *h == u.blake3)
+            .map(|(_, p)| p.clone())?;
+        let mut f = File::open(path).ok()?;
+        f.seek(SeekFrom::Start(u.offset)).ok()?;
+        let mut buf = vec![0u8; CHUNK_BYTES];
+        let n = f.read(&mut buf).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.truncate(n);
+        let msg = Message::StageChunk {
+            key: StageKey::External(u.blake3),
+            offset: u.offset,
+            data: buf,
+        };
+        if let Some(u) = self.stage_uploads.get_mut(i) {
+            u.offset += n as u64;
+        }
+        Some(msg)
+    }
+
+    /// Main host: an in-order, already checked chunk of a co-host's file.
+    pub fn write_stage(
+        &mut self,
+        blake3: [u8; 32],
+        format: Option<&str>,
+        offset: u64,
+        data: &[u8],
+    ) -> std::io::Result<()> {
+        if offset == 0 || !self.stage_in.contains_key(&blake3) {
+            std::fs::create_dir_all(&self.room_dir)?;
+            let fmt: String = format
+                .unwrap_or("bin")
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .take(8)
+                .collect();
+            let hex: String = blake3[..8].iter().map(|b| format!("{b:02x}")).collect();
+            let path = self.room_dir.join(format!("stage-{hex}.{fmt}"));
+            let f = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&path)?;
+            self.stage_in.insert(blake3, (f, path));
+        }
+        if let Some((f, _)) = self.stage_in.get_mut(&blake3) {
+            f.seek(SeekFrom::Start(offset))?;
+            f.write_all(data)?;
+        }
+        Ok(())
+    }
+
+    /// Main host: a co-host's file is complete. Its blake3 is checked; a good file is
+    /// remembered like the host's own (it serves it once sync-core gives it a manifest id).
+    pub fn finish_stage(&mut self, blake3: [u8; 32]) -> bool {
+        let Some((f, path)) = self.stage_in.remove(&blake3) else {
+            return false;
+        };
+        let _ = f.sync_all();
+        drop(f);
+        let ok = std::fs::read(&path).is_ok_and(|b| *::blake3::hash(&b).as_bytes() == blake3);
+        if ok {
+            self.host_prepared(blake3, path);
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
+        ok
     }
 
     pub fn cancel_upload(&mut self, to: MemberId, id: ExternalId) {

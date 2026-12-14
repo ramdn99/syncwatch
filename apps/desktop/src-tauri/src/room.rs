@@ -124,7 +124,10 @@ impl From<PermsIn> for Permissions {
 pub struct MemberDto {
     id: u32,
     name: String,
+    /// The main host.
     is_host: bool,
+    /// A co-host (ADR 0016).
+    cohost: bool,
     is_you: bool,
     connected: bool,
     link: Option<LinkState>,
@@ -381,6 +384,8 @@ pub struct RoomStateDto {
     room_code: Option<String>,
     phase: Option<Phase>,
     is_host: bool,
+    /// This member is a co-host: Host controls and member actions, except over hosts.
+    is_cohost: bool,
     me: Option<u32>,
     has_password: bool,
     locked: bool,
@@ -555,6 +560,7 @@ impl Mirror {
                     id: i.id.0,
                     name: i.display_name.clone(),
                     is_host: i.is_host,
+                    cohost: i.cohost,
                     is_you,
                     connected: i.connected,
                     rtt_ms: match link {
@@ -671,6 +677,17 @@ impl Mirror {
         let me = self.s.me;
         for n in new {
             if Some(n.id.0) == me {
+                if let Some(o) = self.infos.iter().find(|o| o.id == n.id)
+                    && o.cohost != n.cohost
+                {
+                    let t = if n.cohost {
+                        "You are now a host."
+                    } else {
+                        "You are no longer a host."
+                    };
+                    self.event(t);
+                    self.toast(t);
+                }
                 continue;
             }
             match self.infos.iter().find(|o| o.id == n.id) {
@@ -680,6 +697,15 @@ impl Mirror {
                 }
                 Some(o) if !o.connected && n.connected => {
                     self.event(format!("{} is back", n.display_name))
+                }
+                Some(o) if o.cohost != n.cohost => {
+                    let t = if n.cohost {
+                        format!("{} is now a host", n.display_name)
+                    } else {
+                        format!("{} is no longer a host", n.display_name)
+                    };
+                    self.event(t.clone());
+                    self.toast(t);
                 }
                 Some(o) if o.chat_muted != n.chat_muted => self.event(format!(
                     "{} {} in chat",
@@ -1421,6 +1447,7 @@ async fn start(app: AppHandle, name: String, mode: Mode) -> Result<EntryOutcome,
         gate_timeout_us: Some(prefs.gate_timeout_us()),
         handshake,
         succession_grace_us: prefs.succession_grace_us(),
+        max_cohosts: prefs.max_cohosts_opt(),
     };
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (tr_tx, tr_rx) = mpsc::unbounded_channel();
@@ -1538,6 +1565,8 @@ struct Rt {
     torrent_duration_sent: Option<u64>,
     /// Readiness at the room position from the last engine status, for sync-core.
     pending_window: Option<Option<WindowState>>,
+    /// Inputs an effect asked for (a co-host's checked file goes into the room).
+    queued: Vec<Input>,
     /// Member: the host's verified metadata for the room torrent (bytes, host engine port).
     member_meta: Option<(Infohash, Vec<u8>, u16)>,
     /// Member: accepted, waiting for the host's metadata offer before starting.
@@ -1579,6 +1608,7 @@ async fn drive(
         torrent: None,
         torrent_duration_sent: None,
         pending_window: None,
+        queued: Vec::new(),
         member_meta: None,
         torrent_pending: None,
     };
@@ -1761,6 +1791,13 @@ async fn drive(
             let outs = session.handle(clock(epoch), input);
             ended |= exec(&mut rt, &session, outs).await;
         }
+        for q in std::mem::take(&mut rt.queued) {
+            if ended {
+                break;
+            }
+            let outs = session.handle(clock(epoch), q);
+            ended |= exec(&mut rt, &session, outs).await;
+        }
         if !ended && let Some(w) = rt.pending_window.take() {
             let ev = Event::Torrent(TorrentEvent::Window(w));
             let outs = session.handle(clock(epoch), Input::Core(ev));
@@ -1777,6 +1814,7 @@ async fn drive(
         if !ended {
             ended |= after_step(&mut rt, &mut session, epoch).await;
             pump_uploads(&mut rt, &session);
+            pump_stage(&mut rt, &session);
         }
         // A step that only stored a file chunk publishes at most every 100 ms (publishing
         // serializes the whole UI state; per chunk that once cost seconds per transfer).
@@ -2074,6 +2112,39 @@ async fn after_step(rt: &mut Rt, session: &mut RoomSession, epoch: Instant) -> b
 
 /// Streams external-file chunks as fast as the bridge's bulk credit allows (no rate limiter;
 /// chunks use their own data channel, so control and chat are never queued behind them).
+/// Co-host: staged files to the main host, paced by the bridge's bulk credit (ADR 0016).
+fn pump_stage(rt: &mut Rt, session: &RoomSession) {
+    let Some(peer) = session.host_link_peer() else {
+        return;
+    };
+    let mut i = 0;
+    while i < rt.media.stage_uploads.len() {
+        let mut sent = 0;
+        let mut finished = false;
+        while sent < UPLOAD_BURST && rt.bridge.can_send_bulk(peer) {
+            match rt.media.next_stage_chunk(i) {
+                Some(msg) => {
+                    for o in session.send_to_host(&msg) {
+                        if let Output::Send { peer, lane, data } = o {
+                            let _ = rt.bridge.send(peer, lane, data);
+                        }
+                    }
+                    sent += 1;
+                }
+                None => {
+                    finished = true;
+                    break;
+                }
+            }
+        }
+        if finished {
+            rt.media.stage_uploads.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+}
+
 fn pump_uploads(rt: &mut Rt, session: &RoomSession) {
     let mut i = 0;
     while i < rt.media.uploads.len() {
@@ -2178,6 +2249,14 @@ fn publish(app: &AppHandle, rt: &mut Rt, session: &RoomSession) {
         mirror.s.joining = false;
     }
     mirror.s.is_host = session.is_host();
+    mirror.s.is_cohost = match session.peer() {
+        syncwatch_sync_core::Peer::Member(m) => m.is_cohost(),
+        _ => false,
+    };
+    if !mirror.s.is_host && !mirror.s.is_cohost {
+        // A demoted co-host: no Host controls.
+        mirror.s.host_settings = None;
+    }
     if session.is_host() {
         mirror.s.me = Some(session.peer().local().me.0);
         // The host may do everything (track control is host-only anyway).
@@ -2308,6 +2387,60 @@ fn core_effect(rt: &mut Rt, session: &RoomSession, e: syncwatch_sync_core::Effec
         E::CancelUpload { to, external_id } => {
             rt.media.cancel_upload(to, external_id);
             rt.mirror.declined(to.0, external_id);
+        }
+        // Co-hosts (ADR 0016): files and .torrent metadata go to the main host first.
+        E::StartStageUpload { blake3, offset } => rt.media.start_stage(blake3, offset),
+        E::WriteStageChunk {
+            blake3,
+            offset,
+            data,
+            ..
+        } => {
+            if let Err(err) = rt.media.write_stage(blake3, None, offset, &data) {
+                tracing::warn!(error = %err, "could not write a co-host's file");
+            }
+        }
+        E::StageComplete {
+            from,
+            kind,
+            display_name,
+            format,
+            size,
+            blake3,
+        } => {
+            let who = rt.mirror.name_of(from.0);
+            if rt.media.finish_stage(blake3) {
+                rt.mirror
+                    .event(format!("{who} added a file: {display_name}"));
+                rt.queued
+                    .push(Input::Action(Action::Ui(UiAction::AddExternal {
+                        kind,
+                        display_name,
+                        format,
+                        size,
+                        blake3,
+                    })));
+            } else {
+                rt.mirror
+                    .event(format!("a file from {who} did not match its hash"));
+            }
+        }
+        E::StagedMeta {
+            from,
+            infohash,
+            torrent,
+        } => {
+            let who = rt.mirror.name_of(from.0);
+            match syncwatch_torrent::meta::inspect(&torrent, rt.torrents.meta_cap(), Some(infohash))
+            {
+                Ok(_) => {
+                    rt.torrents.cache_meta(infohash, torrent);
+                    rt.mirror.event(format!("torrent file list from {who}"));
+                }
+                Err(e) => rt
+                    .mirror
+                    .event(format!("torrent file list from {who} refused: {e}")),
+            }
         }
         E::StartTorrent {
             infohash,
@@ -2691,6 +2824,11 @@ pub enum RoomActionIn {
     MakeHost {
         member: u32,
     },
+    /// Main host: make a member a co-host, or remove the status.
+    SetCoHost {
+        member: u32,
+        on: bool,
+    },
     MuteChat {
         member: u32,
         muted: bool,
@@ -2752,6 +2890,7 @@ impl RoomActionIn {
             RoomActionIn::Ban { .. } => "ban",
             RoomActionIn::Lock { .. } => "lock",
             RoomActionIn::MakeHost { .. } => "makeHost",
+            RoomActionIn::SetCoHost { .. } => "setCoHost",
             RoomActionIn::MuteChat { .. } => "muteChat",
             RoomActionIn::DeleteChat { .. } => "deleteChat",
             RoomActionIn::ClearChat => "clearChat",
@@ -2804,6 +2943,10 @@ fn to_ui_action(action: RoomActionIn) -> Result<UiAction, String> {
         RoomActionIn::Ban { member } => UiAction::Ban(MemberId(member)),
         RoomActionIn::Lock { locked } => UiAction::Lock(locked),
         RoomActionIn::MakeHost { member } => UiAction::MakeHost(MemberId(member)),
+        RoomActionIn::SetCoHost { member, on } => UiAction::SetCoHost {
+            member: MemberId(member),
+            on,
+        },
         RoomActionIn::MuteChat { member, muted } => UiAction::Moderate(if muted {
             Moderation::Mute(MemberId(member))
         } else {
@@ -2913,8 +3056,8 @@ pub async fn room_add_external(
     }
     let m = app.state::<RoomManager>();
     let s = m.state.lock().map(|g| g.clone()).unwrap_or_default();
-    if !s.active || !s.is_host {
-        return Err("Only the host can add audio or subtitle files.".into());
+    if !s.active || !(s.is_host || s.is_cohost) {
+        return Err("Only a host can add audio or subtitle files.".into());
     }
     let room_dir = m.rooms_cache.join(s.session_id.to_string());
     let prepared = tauri::async_runtime::spawn_blocking(move || {
@@ -3041,11 +3184,18 @@ pub fn room_set_torrent_file(
     descriptor
         .validate()
         .map_err(|_| "This torrent cannot be used (name or link too long).".to_owned())?;
-    app.state::<RoomManager>()
-        .send(Cmd::Action(Action::Ui(UiAction::ChangeMedia {
-            descriptor,
-            own_file: false,
-        })))
+    let m = app.state::<RoomManager>();
+    // A co-host sends the file list to the main host with the change (ADR 0016): sync-core
+    // keeps it for that change only.
+    m.send(Cmd::Core(Event::TorrentMeta {
+        infohash: ih,
+        torrent: bytes,
+        host_port: 0,
+    }))?;
+    m.send(Cmd::Action(Action::Ui(UiAction::ChangeMedia {
+        descriptor,
+        own_file: false,
+    })))
 }
 
 /// Debug builds: the scripted two-window scenario to run (SYNCWATCH_DEV_SCENARIO), if any.
@@ -3494,7 +3644,7 @@ mod tests {
         action: RoomActionIn,
     }
 
-    const ALL_VARIANTS: [&str; 24] = [
+    const ALL_VARIANTS: [&str; 25] = [
         "acceptMagnet",
         "declineMagnet",
         "play",
@@ -3511,6 +3661,7 @@ mod tests {
         "ban",
         "lock",
         "makeHost",
+        "setCoHost",
         "muteChat",
         "deleteChat",
         "clearChat",
@@ -3569,6 +3720,7 @@ mod tests {
             id: MemberId(id),
             display_name: name.into(),
             is_host: id == 0,
+            cohost: false,
             permissions: Permissions::ALL,
             media: MediaStatus::Missing,
             buffering: false,
@@ -3662,6 +3814,7 @@ mod tests {
             max_members: 12,
             gate_timeout_us: None,
             succession_grace_us: syncwatch_net::session::DEFAULT_SUCCESSION_GRACE_US,
+            max_cohosts: None,
             handshake: syncwatch_net::handshake::HandshakeMode::Signaling,
         };
         let clock = Clock {

@@ -67,6 +67,8 @@ pub struct SessionConfig {
     /// Invite rooms: the successor ranked r takes over once its link to the host has been
     /// silent for this times (r + 1) (Settings > Room defaults; ADR 0016).
     pub succession_grace_us: i64,
+    /// Most co-hosts at once (None = no limit beyond the member limit; ADR 0016).
+    pub max_cohosts: Option<u8>,
 }
 
 /// The default succession grace period (the wait the dev signaling succession used).
@@ -526,6 +528,7 @@ impl RoomSession {
     ) -> (Self, Vec<Output>) {
         let mut hc = HostConfig::new(cfg.key.public(), &cfg.display_name);
         hc.max_members = cfg.max_members as usize;
+        hc.max_cohosts = cfg.max_cohosts;
         if let Some(t) = cfg.gate_timeout_us {
             hc.gate_timeout_us = t;
         }
@@ -578,6 +581,7 @@ impl RoomSession {
         if let HandshakeMode::ManualInvite { seat_keep_us, .. } = cfg.handshake {
             hc.seat_keep_us = seat_keep_us;
         }
+        hc.max_cohosts = cfg.max_cohosts;
         hc.max_external_sub = None;
         hc.max_external_audio = None;
         let peer = Peer::host(hc, clock.mono_us);
@@ -760,6 +764,15 @@ impl RoomSession {
 
     /// Host: one room message to one member (used to stream external-file chunks, which the
     /// driver paces by the bridge's bulk credit, not by a rate limiter).
+    /// Co-host: one room message to the main host (staged file chunks, paced by the driver).
+    pub fn send_to_host(&self, msg: &Message) -> Vec<Output> {
+        let mut out = Vec::new();
+        if let Some(id) = self.host_link {
+            self.send_room(id, msg, &mut out);
+        }
+        out
+    }
+
     pub fn send_to_member(&self, m: MemberId, msg: &Message) -> Vec<Output> {
         let mut out = Vec::new();
         if let Some(id) = self.link_of_member(m) {
@@ -1758,6 +1771,11 @@ impl RoomSession {
                     return;
                 }
                 let member = l.member;
+                // A member that joined after a takeover learns the room's term from its host
+                // (it needs it to fence or to take over later).
+                if !self.peer.is_host() && Some(peer) == self.host_link && term > self.term {
+                    self.term = term;
+                }
                 match msg {
                     Message::Standby {
                         peer: other,

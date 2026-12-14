@@ -9,11 +9,13 @@ export interface UiErrorEntry {
 export function diagnosticsText(rs: RoomState, uiErrors: UiErrorEntry[]): string {
   const lines: string[] = [];
   lines.push('SyncWatch room diagnostics');
-  lines.push(`role: ${rs.isHost ? 'host' : 'member'}; phase: ${rs.phase ?? 'none'}; active: ${rs.active}`);
+  lines.push(`role: ${rs.isHost ? 'main host' : rs.isCoHost ? 'co-host' : 'member'}; phase: ${rs.phase ?? 'none'}; active: ${rs.active}`);
   lines.push(
     `signaling: ${rs.diag.signalingHost || '-'} (${rs.diag.signalingConnected ? 'connected' : 'not connected'}, reconnects ${rs.diag.signalingReconnects})`,
   );
   lines.push(`link to host: ${rs.isHost ? '-' : (rs.hostLink ?? '-')}`);
+  // Names only (ADR 0016).
+  lines.push(`co-hosts: ${rs.members.filter((m) => m.cohost).map((m) => m.name).join(', ') || '-'}`);
   lines.push(`main host: ${rs.mainHost ?? '-'}; next host: ${rs.nextHost ?? '-'}; standby links: ${rs.diag.standbyReady ?? 0} of ${rs.diag.standbyKept ?? 0} ready`);
   for (const m of rs.members) {
     if (m.isYou) continue;
@@ -57,7 +59,7 @@ export function DiagnosticsDialog({ rs, uiErrors, onClose }: { rs: RoomState; ui
             </h3>
             <dl className="grid grid-cols-[10rem_1fr] gap-x-3 gap-y-0.5 text-muted">
               <dt>Role</dt>
-              <dd className="text-text">{rs.isHost ? 'Host' : 'Member'}</dd>
+              <dd className="text-text">{rs.isHost ? 'Main host' : rs.isCoHost ? 'Co-host' : 'Member'}</dd>
               <dt>Room phase</dt>
               <dd className="text-text">{rs.phase ?? 'not in a room'}</dd>
               <dt>Signaling server</dt>

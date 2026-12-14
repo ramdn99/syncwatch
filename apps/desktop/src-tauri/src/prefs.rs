@@ -36,6 +36,8 @@ pub struct AppPrefs {
     /// Closing the window while hosting a room with members asks first (hand over, end the
     /// room, cancel). Off: the room is handed over without asking.
     pub ask_before_close_hosting: bool,
+    /// Most co-hosts at once; 0 = no limit beyond the member limit (ADR 0016).
+    pub max_cohosts: u32,
     /// Check GitHub for a newer release when SyncWatch starts (Milestone 9, Settings, About).
     pub check_updates: bool,
     /// "Skip this version": no prompt for exactly this version (a newer one prompts again).
@@ -55,6 +57,7 @@ impl Default for AppPrefs {
             max_members: syncwatch_protocol::limits::DEFAULT_MEMBER_LIMIT,
             succession_grace_secs: 8,
             ask_before_close_hosting: true,
+            max_cohosts: 0,
             check_updates: true,
             skip_version: String::new(),
         }
@@ -66,6 +69,7 @@ pub const GATE_TIMEOUT_SECS: (u32, u32) = (5, 120);
 pub const INVITE_TTL_MINS: (u32, u32) = (1, 1440);
 pub const SEAT_KEEP_MINS: (u32, u32) = (1, 60);
 pub const SUCCESSION_GRACE_SECS: (u32, u32) = (4, 60);
+pub const MAX_COHOSTS: (u32, u32) = (0, 15);
 
 impl AppPrefs {
     pub fn validate(&self) -> Result<(), String> {
@@ -97,6 +101,7 @@ impl AppPrefs {
             SUCCESSION_GRACE_SECS,
             "The wait before the next host takes over (seconds)",
         )?;
+        range(self.max_cohosts, MAX_COHOSTS, "The most co-hosts")?;
         if self.skip_version.len() > 32
             || !self
                 .skip_version
@@ -116,6 +121,14 @@ impl AppPrefs {
 
     pub fn mpv_hwdec(&self) -> &'static str {
         if self.hwdec { "auto-safe" } else { "no" }
+    }
+
+    /// The co-host limit for a room (None = no limit beyond the member limit).
+    pub fn max_cohosts_opt(&self) -> Option<u8> {
+        match self.max_cohosts.min(MAX_COHOSTS.1) {
+            0 => None,
+            n => u8::try_from(n).ok(),
+        }
     }
 
     pub fn succession_grace_us(&self) -> i64 {
@@ -237,6 +250,10 @@ mod tests {
                 succession_grace_secs: 61,
                 ..d.clone()
             },
+            AppPrefs {
+                max_cohosts: 16,
+                ..d.clone()
+            },
         ] {
             assert!(bad.validate().is_err(), "{bad:?}");
         }
@@ -279,6 +296,7 @@ pub fn defaults_from_toml(text: &str) -> AppPrefs {
             "succession_grace_secs" => {
                 p.succession_grace_secs = num().unwrap_or(p.succession_grace_secs)
             }
+            "max_cohosts" => p.max_cohosts = num().unwrap_or(p.max_cohosts),
             "ask_before_close_hosting" => {
                 p.ask_before_close_hosting = flag().unwrap_or(p.ask_before_close_hosting)
             }

@@ -752,8 +752,10 @@ impl RoomSession {
             HandshakeMode::Signaling => None,
         };
         let gate = self.cfg.gate_timeout_us;
+        let max_cohosts = self.cfg.max_cohosts;
         if let Peer::Host(h) = &mut self.peer {
             h.configure(|c| {
+                c.max_cohosts = max_cohosts;
                 if let Some(s) = seat_keep_us {
                     c.seat_keep_us = s;
                 }
